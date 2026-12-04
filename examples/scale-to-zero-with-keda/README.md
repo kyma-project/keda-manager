@@ -21,7 +21,7 @@ This example installs the following resources from the `k8s-resources` directory
 
 ## Procedure
 
-1. Enable the HTTP Add-on by annotating the Keda custom resource (CR). The Keda Manager installs the add-on in the specified namespace:
+1. Enable the HTTP Add-on by annotating the Keda custom resource (CR). The Keda Manager installs the add-on in the dedicated `keda-http-addon-system` namespace:
 
    ```bash
    kubectl annotate keda -n kyma-system default \
@@ -41,10 +41,10 @@ This example installs the following resources from the `k8s-resources` directory
    kubectl get keda -n kyma-system default -o jsonpath='{.status.conditions[?(@.type=="Addon")].status}'
    ```
 
-   4. Verify that all add-on Pods are running with the Istio sidecar (`2/2`). Filter by the `kyma-project.io/module=keda` label that the Keda Manager stamps on every add-on resource:
+4. Verify that all add-on Pods are running with the Istio sidecar (`2/2`). Filter by the `kyma-project.io/module=keda` label that the Keda Manager stamps on every add-on resource:
 
    ```bash
-   kubectl get pods -n kyma-system -l kyma-project.io/module=keda
+   kubectl get pods -n keda-http-addon-system -l kyma-project.io/module=keda
    ```
 
 5. Export your cluster domain:
