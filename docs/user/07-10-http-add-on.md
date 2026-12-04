@@ -42,19 +42,17 @@ kubectl annotate keda -n kyma-system default \
 | Annotation | Required | Description |
 |---|---|---|
 | `keda.kyma-project.io/addon-enabled` | Yes | Set to `true` to install, `false` to uninstall. |
-| `keda.kyma-project.io/addon-namespace` | No | Namespace where the add-on is installed. Defaults to `kyma-system`. |
 | `keda.kyma-project.io/addon-istio-injection` | No | Set to `true` to enable Istio sidecar injection on the add-on Deployments. Defaults to `false` — the add-on Deployments are annotated with `sidecar.istio.io/inject: "false"` unless this annotation is explicitly set to `true`. When enabled, the Interceptor Deployment also receives `traffic.sidecar.istio.io/excludeInboundPorts: "9090"` to prevent the sidecar from intercepting internal gRPC traffic. Keda Manager also creates a port-level `PERMISSIVE` PeerAuthentication on port `15090` so Kyma telemetry can scrape Istio sidecar metrics over plain HTTP under mesh-wide STRICT mTLS. |
 
-### Changing the Installation Namespace
+The HTTP Add-on is always installed in the dedicated `keda-http-addon-system` namespace. The namespace is fixed and cannot be changed. Keda Manager creates it automatically if it doesn't exist.
 
-To move the HTTP Add-on to a different namespace, update the `addon-namespace` annotation:
-
-```bash
-kubectl annotate keda -n kyma-system default \
-  keda.kyma-project.io/addon-namespace=my-new-namespace --overwrite
-```
-
-The controller detects the namespace change, removes only the HTTP Add-on resources from the old namespace (other Deployments, Services, etc. in that namespace are not affected), creates the new namespace, if it doesn't exist, with `istio-injection=enabled`, and installs the HTTP Add-on in the new namespace.
+> [!WARNING]
+> In earlier versions, the install namespace was selectable with the now-removed `keda.kyma-project.io/addon-namespace` annotation. After you upgrade, an add-on that was installed in the default `kyma-system` namespace is migrated automatically to `keda-http-addon-system`. An add-on that you installed in a **custom** namespace with the old annotation is **not** migrated automatically — remove its leftover resources manually:
+>
+> ```bash
+> kubectl -n <your-custom-namespace> delete deployments,services,networkpolicies,peerauthentications \
+>   -l kyma-project.io/module=keda
+> ```
 
 ### Disabling the HTTP Add-on
 

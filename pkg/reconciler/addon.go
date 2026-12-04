@@ -18,21 +18,77 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func ensureNamespace(ctx context.Context, r *fsm, namespace string) error {
-	ns := &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: namespace,
-		},
-	}
-	err := r.Create(ctx, ns)
-	if err == nil {
-		r.log.Infof("created namespace %s", namespace)
+const istioInjectionLabel = "istio-injection"
+
+// ensureNamespace creates the add-on namespace if it is missing and keeps its
+// istio-injection label in sync with the add-on's Istio injection setting.
+//
+// The label is required, not optional: Kyma's Istio sidecar injector only
+// injects into a namespace labelled istio-injection=enabled (the per-Deployment
+// sidecar.istio.io/inject=true annotation alone does not trigger injection in
+// this configuration). Before #1014 the add-on could land in kyma-system, which
+// carries injection via other means; now it lives in its own dedicated
+// namespace that we create, so we must set the label ourselves or the add-on
+// Pods never get a sidecar and cannot join the mesh. When injection is
+// disabled we remove the label so the namespace does not force-inject.
+func ensureNamespace(ctx context.Context, r *fsm, namespace string, istioInjection bool) error {
+	ns := &corev1.Namespace{}
+	err := r.Get(ctx, client.ObjectKey{Name: namespace}, ns)
+	if apierrors.IsNotFound(err) {
+		ns = &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   namespace,
+				Labels: namespaceInjectionLabels(nil, istioInjection),
+			},
+		}
+		if err := r.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("failed to create namespace %s: %w", namespace, err)
+		}
+		r.log.Infof("created namespace %s (istio-injection=%t)", namespace, istioInjection)
 		return nil
 	}
-	if !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("failed to create namespace %s: %w", namespace, err)
+	if err != nil {
+		return fmt.Errorf("failed to get namespace %s: %w", namespace, err)
 	}
+
+	// Namespace exists: reconcile the injection label to the desired state.
+	desired := namespaceInjectionLabels(ns.Labels, istioInjection)
+	if labelsEqual(ns.Labels, desired) {
+		return nil
+	}
+	ns.Labels = desired
+	if err := r.Update(ctx, ns); err != nil {
+		return fmt.Errorf("failed to update namespace %s labels: %w", namespace, err)
+	}
+	r.log.Infof("updated namespace %s istio-injection=%t", namespace, istioInjection)
 	return nil
+}
+
+// namespaceInjectionLabels returns a copy of base with the istio-injection
+// label set to "enabled" when inject is true, or removed when false.
+func namespaceInjectionLabels(base map[string]string, inject bool) map[string]string {
+	out := map[string]string{}
+	for k, v := range base {
+		out[k] = v
+	}
+	if inject {
+		out[istioInjectionLabel] = "enabled"
+	} else {
+		delete(out, istioInjectionLabel)
+	}
+	return out
+}
+
+func labelsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 const (
@@ -368,19 +424,44 @@ func sFnGuardAddonInUse(ctx context.Context, r *fsm, s *systemState) (stateFn, *
 	return stopWithRequeueAfter(guardAddonInUseRequeue)
 }
 
+// legacyAddonNamespace is the only namespace, besides the current
+// DefaultAddonNamespace, the add-on could previously have been installed into
+// by default (kyma-system, alongside core KEDA). It is kept in the allowlist
+// below purely so that an upgrade from a pre-#1014 install can clean up the old
+// resources during migration.
+const legacyAddonNamespace = "kyma-system"
+
+// installedNamespaceOrDefault returns the namespace a previously-installed
+// add-on should be cleaned up / deleted from, derived from the operator-written
+// AnnotationAddonInstalledNamespace.
+func installedNamespaceOrDefault(ann map[string]string) string {
+	if ann == nil {
+		return v1alpha1.DefaultAddonNamespace
+	}
+	switch ns := ann[v1alpha1.AnnotationAddonInstalledNamespace]; ns {
+	case v1alpha1.DefaultAddonNamespace, legacyAddonNamespace:
+		return ns
+	default:
+		return v1alpha1.DefaultAddonNamespace
+	}
+}
+
 func sFnApplyAddon(ctx context.Context, r *fsm, s *systemState) (stateFn, *ctrl.Result, error) {
 	cfg := v1alpha1.ReadAddonCfg(&s.instance)
 	version := v1alpha1.DefaultAddonVersion
 	targetNS := cfg.EffectiveNamespace()
 
 	ann := s.instance.GetAnnotations()
-	prevVersion, prevNS := "", ""
+	prevVersion := ""
 	if ann != nil {
 		prevVersion = ann[v1alpha1.AnnotationAddonInstalledVersion]
-		prevNS = ann[v1alpha1.AnnotationAddonInstalledNamespace]
 	}
+	// prevNS is validated against the allowlist: a stale/forged
+	// AnnotationAddonInstalledNamespace must not aim cleanup at an arbitrary
+	// namespace (#1014).
+	prevNS := installedNamespaceOrDefault(ann)
 
-	if err := ensureNamespace(ctx, r, targetNS); err != nil {
+	if err := ensureNamespace(ctx, r, targetNS, cfg.IstioInjection); err != nil {
 		r.log.With("err", err).Error("failed to ensure addon namespace")
 		v1alpha1.SetAddonCondition(&s.instance, metav1.ConditionFalse, v1alpha1.ConditionReasonAddonInstallErr, err.Error())
 		return stopWithNoRequeue()
@@ -388,7 +469,7 @@ func sFnApplyAddon(ctx context.Context, r *fsm, s *systemState) (stateFn, *ctrl.
 
 	if prevVersion != "" {
 		switch {
-		case prevNS != "" && prevNS != targetNS:
+		case prevNS != targetNS:
 			r.log.Infof("addon namespace changed %s -> %s, removing old resources", prevNS, targetNS)
 			cleanupOldAddon(ctx, r, prevVersion, prevNS)
 		case prevVersion != version:
@@ -445,13 +526,14 @@ func sFnDeleteAddon(ctx context.Context, r *fsm, s *systemState) (stateFn, *ctrl
 	objs := r.AddonObjs
 
 	ann := s.instance.GetAnnotations()
-	lastVersion, lastNS := "", v1alpha1.DefaultAddonNamespace
+	lastVersion := ""
 	if ann != nil {
 		lastVersion = ann[v1alpha1.AnnotationAddonInstalledVersion]
-		if ns := ann[v1alpha1.AnnotationAddonInstalledNamespace]; ns != "" {
-			lastNS = ns
-		}
 	}
+	// lastNS is validated against the allowlist so a forged
+	// AnnotationAddonInstalledNamespace cannot aim the by-coordinate delete at
+	// an arbitrary namespace (#1014).
+	lastNS := installedNamespaceOrDefault(ann)
 
 	if len(objs) == 0 {
 		if lastVersion == "" {

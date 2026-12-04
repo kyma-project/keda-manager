@@ -3,15 +3,21 @@ package reconciler
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/kyma-project/keda-manager/api/v1alpha1"
 	"github.com/kyma-project/keda-manager/pkg/addon"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -27,12 +33,19 @@ func TestReadAddonCfg(t *testing.T) {
 		{"nil annotations", nil, v1alpha1.AddonCfg{}},
 		{"empty annotations", map[string]string{}, v1alpha1.AddonCfg{}},
 		{
-			"enabled with namespace",
+			"enabled",
 			map[string]string{
-				v1alpha1.AnnotationAddonEnabled:   "true",
-				v1alpha1.AnnotationAddonNamespace: "custom-ns",
+				v1alpha1.AnnotationAddonEnabled: "true",
 			},
-			v1alpha1.AddonCfg{Enabled: true, Namespace: "custom-ns"},
+			v1alpha1.AddonCfg{Enabled: true},
+		},
+		{
+			"addon-namespace annotation is ignored",
+			map[string]string{
+				v1alpha1.AnnotationAddonEnabled:        "true",
+				"keda.kyma-project.io/addon-namespace": "attacker-ns",
+			},
+			v1alpha1.AddonCfg{Enabled: true},
 		},
 		{
 			"enabled case insensitive",
@@ -77,11 +90,10 @@ func TestReadAddonCfg(t *testing.T) {
 }
 
 func TestEffectiveNamespace(t *testing.T) {
-	t.Run("returns default when empty", func(t *testing.T) {
+	t.Run("always returns the hardcoded dedicated namespace", func(t *testing.T) {
+		require.Equal(t, "keda-http-addon-system", v1alpha1.DefaultAddonNamespace)
 		require.Equal(t, v1alpha1.DefaultAddonNamespace, v1alpha1.AddonCfg{}.EffectiveNamespace())
-	})
-	t.Run("returns custom namespace", func(t *testing.T) {
-		require.Equal(t, "my-ns", v1alpha1.AddonCfg{Namespace: "my-ns"}.EffectiveNamespace())
+		require.Equal(t, v1alpha1.DefaultAddonNamespace, v1alpha1.AddonCfg{Enabled: true}.EffectiveNamespace())
 	})
 }
 
@@ -829,4 +841,332 @@ func hasPeerAuthentication(objs []unstructured.Unstructured) bool {
 		}
 	}
 	return false
+}
+
+func TestInstalledNamespaceOrDefault(t *testing.T) {
+	tests := []struct {
+		name string
+		ann  map[string]string
+		want string
+	}{
+		{"nil annotations -> default", nil, v1alpha1.DefaultAddonNamespace},
+		{"empty annotations -> default", map[string]string{}, v1alpha1.DefaultAddonNamespace},
+		{
+			"current default is accepted",
+			map[string]string{v1alpha1.AnnotationAddonInstalledNamespace: v1alpha1.DefaultAddonNamespace},
+			v1alpha1.DefaultAddonNamespace,
+		},
+		{
+			"legacy kyma-system is accepted (migration)",
+			map[string]string{v1alpha1.AnnotationAddonInstalledNamespace: "kyma-system"},
+			"kyma-system",
+		},
+		{
+			"attacker-controlled namespace is rejected -> default",
+			map[string]string{v1alpha1.AnnotationAddonInstalledNamespace: "victim-ns"},
+			v1alpha1.DefaultAddonNamespace,
+		},
+		{
+			"kube-system is rejected -> default",
+			map[string]string{v1alpha1.AnnotationAddonInstalledNamespace: "kube-system"},
+			v1alpha1.DefaultAddonNamespace,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, installedNamespaceOrDefault(tt.ann))
+		})
+	}
+}
+
+// addonRewriteTransport redirects every request to the given test server while
+// preserving the path (so the "crds" vs manifest switch in the handler still
+// works). Mirrors prefixRewriteTransport in the addon package test.
+type addonRewriteTransport struct {
+	base  http.RoundTripper
+	toURL string
+}
+
+func (t *addonRewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.URL.Scheme = "http"
+	req.URL.Host = strings.TrimPrefix(t.toURL, "http://")
+	return t.base.RoundTrip(req)
+}
+
+// addonManifestServer returns an httptest server that serves a minimal but
+// valid add-on CRD + manifest for any version, so sFnApplyAddon / cleanupOldAddon
+// can run end-to-end without reaching GitHub. The single Deployment is named
+// like a real add-on resource so namespace overriding and delete-by-coordinate
+// behave realistically.
+func addonManifestServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	const crdYAML = `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: httpscaledobjects.http.keda.sh
+`
+	const manifestYAML = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keda-add-ons-http-operator
+  namespace: placeholder
+`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "crds") {
+			_, _ = w.Write([]byte(crdYAML))
+			return
+		}
+		_, _ = w.Write([]byte(manifestYAML))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestSFnApplyAddonMigration proves the #1014 migration path: an existing
+// pre-fix install recorded in kyma-system is cleaned up there when the add-on
+// moves to the hardcoded keda-http-addon-system, and a forged addon-namespace
+// annotation does not influence the target.
+//
+// It asserts on the migration cleanup (a plain Delete, which the fake client
+// supports) and on namespace creation, not on the full server-side-apply of
+// the add-on manifest: controller-runtime's fake client cannot server-side
+// apply the add-on's typed objects ("expected objects from the same schema"),
+// which is a fake-client limitation unrelated to this fix. The cleanup +
+// namespace assertions are what exercise the #1014 behavior.
+func TestSFnApplyAddonMigration(t *testing.T) {
+	// fetchAddonObjs loads keda-addon-networkpolicies.yaml via os.Open relative
+	// to the working directory (addon.NetworkPolicies). Run from the repo root
+	// so that file resolves; t.Chdir is scoped to this test and restored after.
+	t.Chdir("../..")
+
+	srv := addonManifestServer(t)
+	httpClient := srv.Client()
+	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
+
+	scheme := apiruntime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	instance := v1alpha1.Keda{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default",
+			Namespace: "kyma-system",
+			Annotations: map[string]string{
+				v1alpha1.AnnotationAddonEnabled:            "true",
+				v1alpha1.AnnotationAddonInstalledVersion:   v1alpha1.DefaultAddonVersion,
+				v1alpha1.AnnotationAddonInstalledNamespace: "kyma-system",
+				// Attacker-style value on the removed annotation: must be inert.
+				"keda.kyma-project.io/addon-namespace": "victim-ns",
+			},
+		},
+	}
+
+	// A pre-fix add-on Deployment living in the legacy kyma-system namespace.
+	// The migration must delete it (cleanupOldAddon) before (re)installing into
+	// keda-http-addon-system.
+	oldDeployment := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]interface{}{
+			"name":      "keda-add-ons-http-operator",
+			"namespace": "kyma-system",
+		},
+	}}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(&instance, oldDeployment).Build()
+	r := &fsm{
+		log: zap.NewNop().Sugar(),
+		K8s: K8s{Client: c},
+		Cfg: Cfg{HTTPClient: httpClient},
+	}
+	s := &systemState{instance: instance}
+
+	_, _, err := sFnApplyAddon(context.Background(), r, s)
+	require.NoError(t, err)
+
+	// Migration cleanup: the old add-on Deployment in kyma-system is gone.
+	gone := &unstructured.Unstructured{}
+	gone.SetGroupVersionKind(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"})
+	err = c.Get(context.Background(),
+		client.ObjectKey{Name: "keda-add-ons-http-operator", Namespace: "kyma-system"}, gone)
+	require.True(t, apierrors.IsNotFound(err),
+		"pre-fix add-on Deployment in kyma-system must be removed during migration")
+
+	// The dedicated target namespace was created.
+	ns := &corev1.Namespace{}
+	require.NoError(t, c.Get(context.Background(),
+		client.ObjectKey{Name: v1alpha1.DefaultAddonNamespace}, ns),
+		"the hardcoded keda-http-addon-system namespace must be created")
+}
+
+// TestSFnApplyAddonNoMigrationWhenAlreadyInPlace proves the steady-state case:
+// when the add-on is already recorded in the dedicated namespace at the current
+// version, sFnApplyAddon must NOT run the migration cleanup. A resource sitting
+// in keda-http-addon-system must survive the reconcile (re-apply is idempotent;
+// cleanup must not fire and delete it).
+func TestSFnApplyAddonNoMigrationWhenAlreadyInPlace(t *testing.T) {
+	t.Chdir("../..")
+
+	srv := addonManifestServer(t)
+	httpClient := srv.Client()
+	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
+
+	scheme := apiruntime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	instance := v1alpha1.Keda{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default",
+			Namespace: "kyma-system",
+			Annotations: map[string]string{
+				v1alpha1.AnnotationAddonEnabled:            "true",
+				v1alpha1.AnnotationAddonInstalledVersion:   v1alpha1.DefaultAddonVersion,
+				v1alpha1.AnnotationAddonInstalledNamespace: v1alpha1.DefaultAddonNamespace,
+			},
+		},
+	}
+	// An add-on resource already living in the dedicated namespace. A spurious
+	// migration cleanup would delete it; a correct no-op leaves it in place.
+	existing := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]interface{}{
+			"name":      "keda-add-ons-http-operator",
+			"namespace": v1alpha1.DefaultAddonNamespace,
+		},
+	}}
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(&instance, existing).Build()
+	r := &fsm{
+		log: zap.NewNop().Sugar(),
+		K8s: K8s{Client: c},
+		Cfg: Cfg{HTTPClient: httpClient},
+	}
+	s := &systemState{instance: instance}
+
+	_, _, err := sFnApplyAddon(context.Background(), r, s)
+	require.NoError(t, err)
+
+	// The resource in the dedicated namespace must still be there: no migration
+	// cleanup should have run.
+	still := &unstructured.Unstructured{}
+	still.SetGroupVersionKind(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"})
+	err = c.Get(context.Background(),
+		client.ObjectKey{Name: "keda-add-ons-http-operator", Namespace: v1alpha1.DefaultAddonNamespace}, still)
+	require.NoError(t, err,
+		"no-op reconcile must not delete add-on resources already in keda-http-addon-system")
+}
+
+// TestSFnApplyAddonMigrationIsIdempotent proves crash-recovery: if the operator
+// dies after the migration cleanup but before the install annotation is
+// persisted, the next reconcile sees the same prevNS=kyma-system and simply
+// re-runs the (now no-op) cleanup against kyma-system without erroring. The
+// delete-by-coordinate path ignores NotFound, so a second pass is safe.
+func TestSFnApplyAddonMigrationIsIdempotent(t *testing.T) {
+	t.Chdir("../..")
+
+	srv := addonManifestServer(t)
+	httpClient := srv.Client()
+	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
+
+	scheme := apiruntime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	// Simulate the post-crash state: annotation still points at kyma-system, but
+	// the old resources were already deleted there (nothing pre-seeded in
+	// kyma-system).
+	instance := v1alpha1.Keda{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default",
+			Namespace: "kyma-system",
+			Annotations: map[string]string{
+				v1alpha1.AnnotationAddonEnabled:            "true",
+				v1alpha1.AnnotationAddonInstalledVersion:   v1alpha1.DefaultAddonVersion,
+				v1alpha1.AnnotationAddonInstalledNamespace: "kyma-system",
+			},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&instance).Build()
+	r := &fsm{
+		log: zap.NewNop().Sugar(),
+		K8s: K8s{Client: c},
+		Cfg: Cfg{HTTPClient: httpClient},
+	}
+	s := &systemState{instance: instance}
+
+	// Cleanup of an already-empty kyma-system must not error (NotFound ignored).
+	_, _, err := sFnApplyAddon(context.Background(), r, s)
+	require.NoError(t, err, "re-running migration against an already-cleaned namespace must be safe")
+
+	// The dedicated namespace is still (re)created on the retry.
+	ns := &corev1.Namespace{}
+	require.NoError(t, c.Get(context.Background(),
+		client.ObjectKey{Name: v1alpha1.DefaultAddonNamespace}, ns))
+}
+
+// TestEnsureNamespace covers the istio-injection label handling on the add-on
+// namespace. Kyma's Istio injector only injects sidecars into a namespace
+// labelled istio-injection=enabled, so ensureNamespace must set that label when
+// injection is on — otherwise add-on Pods never join the mesh (#1014 moved the
+// add-on into a namespace we create ourselves, which does not inherit injection
+// from kyma-system).
+func TestEnsureNamespace(t *testing.T) {
+	scheme := apiruntime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	const ns = "keda-http-addon-system"
+
+	injLabel := func(t *testing.T, c client.Client) (string, bool) {
+		t.Helper()
+		got := &corev1.Namespace{}
+		require.NoError(t, c.Get(context.Background(), client.ObjectKey{Name: ns}, got))
+		v, ok := got.Labels[istioInjectionLabel]
+		return v, ok
+	}
+
+	t.Run("creates namespace with injection label when injection enabled", func(t *testing.T) {
+		c := fake.NewClientBuilder().WithScheme(scheme).Build()
+		r := &fsm{log: zap.NewNop().Sugar(), K8s: K8s{Client: c}}
+		require.NoError(t, ensureNamespace(context.Background(), r, ns, true))
+		v, ok := injLabel(t, c)
+		require.True(t, ok, "istio-injection label must be present")
+		require.Equal(t, "enabled", v)
+	})
+
+	t.Run("creates namespace without injection label when injection disabled", func(t *testing.T) {
+		c := fake.NewClientBuilder().WithScheme(scheme).Build()
+		r := &fsm{log: zap.NewNop().Sugar(), K8s: K8s{Client: c}}
+		require.NoError(t, ensureNamespace(context.Background(), r, ns, false))
+		_, ok := injLabel(t, c)
+		require.False(t, ok, "istio-injection label must be absent when injection disabled")
+	})
+
+	t.Run("adds injection label to a pre-existing unlabeled namespace", func(t *testing.T) {
+		// The real-world upgrade case: the namespace already exists (created by
+		// an earlier reconcile or leftover) without the injection label, and the
+		// user then enables injection. ensureNamespace must patch it.
+		existing := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   ns,
+			Labels: map[string]string{"kubernetes.io/metadata.name": ns},
+		}}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
+		r := &fsm{log: zap.NewNop().Sugar(), K8s: K8s{Client: c}}
+		require.NoError(t, ensureNamespace(context.Background(), r, ns, true))
+		v, ok := injLabel(t, c)
+		require.True(t, ok)
+		require.Equal(t, "enabled", v)
+	})
+
+	t.Run("removes injection label when injection turned off", func(t *testing.T) {
+		existing := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   ns,
+			Labels: map[string]string{"istio-injection": "enabled", "kubernetes.io/metadata.name": ns},
+		}}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
+		r := &fsm{log: zap.NewNop().Sugar(), K8s: K8s{Client: c}}
+		require.NoError(t, ensureNamespace(context.Background(), r, ns, false))
+		_, ok := injLabel(t, c)
+		require.False(t, ok, "injection label must be removed when injection disabled")
+	})
 }
