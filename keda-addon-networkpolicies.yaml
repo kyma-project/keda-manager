@@ -424,10 +424,7 @@ spec:
     - port: 9090
       protocol: TCP
     from:
-    # Allow from KEDA operator in kyma-system (cross-namespace gRPC).
-    # Core KEDA stays in kyma-system; the add-on runs in its own dedicated
-    # namespace (keda-http-addon-system, #1014), so this is always a
-    # cross-namespace rule.
+    # Allow from KEDA operator in kyma-system (cross-namespace gRPC)
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: kyma-system
