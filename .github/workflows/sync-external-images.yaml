@@ -28,4 +28,4 @@ jobs:
 
   sync-external-images:
     needs: select-environment
-    uses: kyma-project/test-infra/.github/workflows/image-syncer.yml@main
+    uses: kyma-project/test-infra/.github/workflows/image-syncer.yml@94b1142003ce35e2cefc0ba4abaac6c1ded03f9b # main
