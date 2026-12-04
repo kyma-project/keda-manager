@@ -40,8 +40,6 @@ func TestReadAddonCfg(t *testing.T) {
 			v1alpha1.AddonCfg{Enabled: true},
 		},
 		{
-			// SECURITY (#1014): the removed addon-namespace annotation must be
-			// inert — a user-supplied value must not reach AddonCfg.
 			"addon-namespace annotation is ignored",
 			map[string]string{
 				v1alpha1.AnnotationAddonEnabled:        "true",
@@ -845,12 +843,6 @@ func hasPeerAuthentication(objs []unstructured.Unstructured) bool {
 	return false
 }
 
-// TestInstalledNamespaceOrDefault is the security regression for the second
-// injection vector of #1014: the delete/cleanup paths derive their target
-// namespace from the user-writable AnnotationAddonInstalledNamespace. A forged
-// value must never steer the operator's by-coordinate delete at an arbitrary
-// namespace — only the current default and the legacy kyma-system default are
-// accepted.
 func TestInstalledNamespaceOrDefault(t *testing.T) {
 	tests := []struct {
 		name string

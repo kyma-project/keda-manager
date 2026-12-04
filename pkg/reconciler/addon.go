@@ -470,11 +470,6 @@ func sFnApplyAddon(ctx context.Context, r *fsm, s *systemState) (stateFn, *ctrl.
 	if prevVersion != "" {
 		switch {
 		case prevNS != targetNS:
-			// Migration: a pre-#1014 install sits in the legacy kyma-system
-			// namespace; clean it up before installing into the hardcoded
-			// DefaultAddonNamespace. prevNS is allowlisted (see
-			// installedNamespaceOrDefault), so this can only ever target
-			// kyma-system here.
 			r.log.Infof("addon namespace changed %s -> %s, removing old resources", prevNS, targetNS)
 			cleanupOldAddon(ctx, r, prevVersion, prevNS)
 		case prevVersion != version:
