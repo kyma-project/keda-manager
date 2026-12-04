@@ -434,26 +434,6 @@ const legacyAddonNamespace = "kyma-system"
 // installedNamespaceOrDefault returns the namespace a previously-installed
 // add-on should be cleaned up / deleted from, derived from the operator-written
 // AnnotationAddonInstalledNamespace.
-//
-// SECURITY (#1014): the delete/cleanup paths remove resources by GVK+name+
-// namespace without checking ownership, so the namespace they target must never
-// be attacker-controlled. AnnotationAddonInstalledNamespace lives on the Keda
-// CR and is therefore writable by any principal with update on the CR. To stop
-// that from steering the operator's cluster-scoped delete at an arbitrary
-// namespace, we accept only the two namespaces the operator itself could ever
-// have installed into: the current DefaultAddonNamespace and the legacy
-// kyma-system default. Any other value is ignored and falls back to
-// DefaultAddonNamespace.
-//
-// TRADE-OFF (migration of pre-#1014 custom-namespace installs): before this
-// fix the install namespace was user-selectable via the removed
-// addon-namespace annotation. An add-on installed into an arbitrary custom
-// namespace that way is NOT auto-cleaned on upgrade — this allowlist rejects
-// that custom value, so the migration branch never targets it and the old
-// resources are left behind. Auto-cleaning them would mean trusting the
-// user-writable annotation again (reopening the vector), so we deliberately do
-// not. That namespace was never a documented, supported configuration; the
-// manual cleanup is documented for users in docs/user/07-10-http-add-on.md.
 func installedNamespaceOrDefault(ann map[string]string) string {
 	if ann == nil {
 		return v1alpha1.DefaultAddonNamespace
