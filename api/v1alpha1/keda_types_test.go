@@ -224,7 +224,7 @@ func TestReadAddonCfg(t *testing.T) {
 			// inert. A value supplied here must not end up anywhere in AddonCfg.
 			"addon-namespace annotation is ignored",
 			map[string]string{
-				AnnotationAddonEnabled:              "true",
+				AnnotationAddonEnabled:                 "true",
 				"keda.kyma-project.io/addon-namespace": "attacker-ns",
 			},
 			AddonCfg{Enabled: true},
