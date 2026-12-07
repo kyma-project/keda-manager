@@ -1,9 +1,12 @@
 name: pull-build
+# DISABLED: pull_request_target is disabled for the whole kyma-project org.
+# The only trigger is commented out, so this workflow never runs until the
+# organization re-enables the trigger. Restore by uncommenting the event below.
 on:
-  pull_request_target:
-    branches:
-      - main
-    types: [opened, edited, synchronize, reopened, ready_for_review]
+  # pull_request_target:
+  #   branches:
+  #     - main
+  #   types: [opened, edited, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read # This is required for actions/checkout
