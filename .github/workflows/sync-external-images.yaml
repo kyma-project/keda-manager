@@ -6,12 +6,15 @@ on:
       - main
     paths:
       - "external-images.yaml"
-  pull_request_target:
-    types: [opened, edited, synchronize, reopened, ready_for_review]
-    branches:
-      - main
-    paths:
-      - "external-images.yaml"
+  # DISABLED: pull_request_target is disabled for the whole kyma-project org.
+  # The pull_request_target trigger is commented out until the organization
+  # re-enables it; the push trigger above keeps this workflow working on merge.
+  # pull_request_target:
+  #   types: [opened, edited, synchronize, reopened, ready_for_review]
+  #   branches:
+  #     - main
+  #   paths:
+  #     - "external-images.yaml"
 
 permissions:
   id-token: write # This is required for requesting the JWT token
@@ -28,4 +31,4 @@ jobs:
 
   sync-external-images:
     needs: select-environment
-    uses: kyma-project/test-infra/.github/workflows/image-syncer.yml@main
+    uses: kyma-project/test-infra/.github/workflows/image-syncer.yml@94b1142003ce35e2cefc0ba4abaac6c1ded03f9b # main

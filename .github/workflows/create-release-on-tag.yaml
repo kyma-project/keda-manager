@@ -27,11 +27,11 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: kyma-project/manager-toolkit/.github/actions/setup-go@main
+      - uses: kyma-project/manager-toolkit/.github/actions/setup-go@1c69347b5f79a2118aadb08b296c4b3c99b5a700 # main
 
       - name: Create changelog
         env:
@@ -71,7 +71,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -89,7 +89,7 @@ jobs:
   upload-release-report:
     needs: [run-integration-test]
     if: ${{ needs.run-integration-test.result == 'success' }}
-    uses: kyma-project/compliancy/.github/workflows/notify-release-report.yml@main
+    uses: kyma-project/compliancy/.github/workflows/notify-release-report.yml@9004358f37681a4fd7f5bf629fa1a1897ac28bda # main
     with:
       release_version: ${{ github.ref_name }}
     secrets: inherit
@@ -100,7 +100,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
-    uses: kyma-project/compliancy/.github/workflows/notify-component-sbom.yml@main
+    uses: kyma-project/compliancy/.github/workflows/notify-component-sbom.yml@9004358f37681a4fd7f5bf629fa1a1897ac28bda # main
     secrets: inherit
     with:
       component: kyma-project.io/module/keda   # full OCM component name

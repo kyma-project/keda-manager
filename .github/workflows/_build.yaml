@@ -29,7 +29,7 @@ jobs:
 
   build-keda-manager:
     needs: compute-tags
-    uses: kyma-project/test-infra/.github/workflows/image-builder.yml@main # Usage: kyma-project/test-infra/.github/workflows/image-builder.yml@main
+    uses: kyma-project/test-infra/.github/workflows/image-builder.yml@94b1142003ce35e2cefc0ba4abaac6c1ded03f9b # main
     with:
       name: keda-manager
       dockerfile: Dockerfile
