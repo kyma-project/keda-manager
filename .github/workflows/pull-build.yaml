@@ -1,12 +1,9 @@
 name: pull-build
-# DISABLED: pull_request_target is disabled for the whole kyma-project org.
-# The only trigger is commented out, so this workflow never runs until the
-# organization re-enables the trigger. Restore by uncommenting the event below.
 on:
-  # pull_request_target:
-  #   branches:
-  #     - main
-  #   types: [opened, edited, synchronize, reopened, ready_for_review]
+  pull_request_target:
+    branches:
+      - main
+    types: [opened, edited, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read # This is required for actions/checkout
@@ -27,11 +24,8 @@ jobs:
       contents: read
     uses: ./.github/workflows/_build.yaml
 
-  # Integration tests are intentionally disabled for pull_request_target.
-  # actions/checkout@v7 blocks fork checkouts in pull_request_target by default (safer-pull_request_target-defaults).
-  # Only the build job above runs here - it uses id-token to push images but does not expose secrets to untrusted fork code.
-  # integrations:
-  #  needs: builds
-  #  uses: ./.github/workflows/_integration-tests.yaml
-  #  with:
-  #    image: europe-docker.pkg.dev/kyma-project/dev/keda-manager:PR-${{ github.event.number }}
+  integrations:
+    needs: builds
+    uses: ./.github/workflows/_integration-tests.yaml
+    with:
+      image: europe-docker.pkg.dev/kyma-project/dev/keda-manager:PR-${{ github.event.number }}
