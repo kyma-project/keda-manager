@@ -4,8 +4,11 @@ PROJECT_ROOT = ../..
 
 include ${PROJECT_ROOT}/hack/k3d.mk
 
-ADDON_NAMESPACE ?= kyma-system
-ADDON_VERSION ?= 0.16.0
+# ADDON_NAMESPACE is the dedicated, non-configurable namespace the HTTP add-on
+# is hardcoded to (see api/v1alpha1/keda_types.go DefaultAddonNamespace, #1014).
+# It is used only to verify that the add-on lands in and is removed from the
+# right namespace; it is NOT passed to the Keda CR as an annotation anymore.
+ADDON_NAMESPACE ?= keda-http-addon-system
 ADDON_ISTIO_INJECTION ?= false
 
 ##@ General
@@ -111,8 +114,6 @@ wait-for-keda-ready: ## Wait for Keda CR to reach Ready state
 enable-addon: ## Enable HTTP add-on via annotations on Keda CR
 	kubectl annotate keda default -n kyma-system \
 		keda.kyma-project.io/addon-enabled=true \
-		keda.kyma-project.io/addon-version=$(ADDON_VERSION) \
-		keda.kyma-project.io/addon-namespace=$(ADDON_NAMESPACE) \
 		keda.kyma-project.io/addon-istio-injection=$(ADDON_ISTIO_INJECTION) \
 		--overwrite
 

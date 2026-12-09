@@ -109,13 +109,13 @@ For more information about logging configuration, see [Keda logging configuratio
      keda.kyma-project.io/addon-enabled=true
    ```
 
+   The HTTP Add-on is always installed in the dedicated `keda-http-addon-system` namespace. The namespace is fixed and cannot be changed.
+
 - Optionally, to enable Istio sidecar injection on the HTTP Add-on Deployments, set the following annotation:
 
    ```bash
    kubectl annotate keda -n kyma-system default \
      keda.kyma-project.io/addon-istio-injection=true
    ```
-
-The HTTP Add-on is always installed in the dedicated `keda-http-addon-system` namespace. The namespace is fixed and cannot be changed.
 
 For more information about the KEDA resources, see [KEDA HTTP Add-on](07-10-http-add-on.md).

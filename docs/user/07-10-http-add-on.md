@@ -46,13 +46,23 @@ kubectl annotate keda -n kyma-system default \
 
 The HTTP Add-on is always installed in the dedicated `keda-http-addon-system` namespace. The namespace is fixed and cannot be changed. Keda Manager creates it automatically if it doesn't exist.
 
-> [!WARNING]
-> In earlier versions, the install namespace was selectable with the now-removed `keda.kyma-project.io/addon-namespace` annotation. After you upgrade, an add-on that was installed in the default `kyma-system` namespace is migrated automatically to `keda-http-addon-system`. An add-on that you installed in a **custom** namespace with the old annotation is **not** migrated automatically — remove its leftover resources manually:
+> ### Caution:
+> In earlier versions, you could select the install namespace with the now-removed `keda.kyma-project.io/addon-namespace` annotation. When you upgrade, Keda Manager migrates an add-on from the default `kyma-system` namespace to `keda-http-addon-system` automatically. It does **not** migrate an add-on that you installed in a **custom** namespace with the old annotation. Remove the leftover resources yourself.
+>
+> First, delete the namespaced resources from your custom namespace:
 >
 > ```bash
-> kubectl -n <your-custom-namespace> delete deployments,services,networkpolicies,peerauthentications \
+> kubectl -n <your-custom-namespace> delete deployments,services,serviceaccounts,roles,rolebindings,scaledobjects,networkpolicies,peerauthentications \
 >   -l kyma-project.io/module=keda
 > ```
+>
+> Then, delete the cluster-scoped resources, which the namespaced command above cannot reach:
+>
+> ```bash
+> kubectl delete clusterroles,clusterrolebindings -l kyma-project.io/module=keda
+> ```
+>
+> Do not delete the `http.keda.sh` CustomResourceDefinitions by hand. They are shared cluster-wide and Keda Manager removes them through the normal disable path once no HTTPScaledObjects remain.
 
 ### Disabling the HTTP Add-on
 
@@ -94,7 +104,7 @@ The most important configuration options are the Interceptor's timeout settings.
 | `KEDA_HTTP_RESPONSE_HEADER_TIMEOUT` | `300s` | How long to wait for response headers from the backend after the request is forwarded. Acts as a safety net against hung backends. Set to `0` to disable. |
 | `KEDA_HTTP_CONNECT_TIMEOUT` | `500ms` | Per-attempt TCP dial timeout when connecting to the backend. Bounded by the request context deadline. |
 
-> [!NOTE]
+> ### Note:
 > If `KEDA_HTTP_REQUEST_TIMEOUT` is set to `0` (default), the Interceptor waits indefinitely for the target to scale up. This is the recommended setting when using the EnvoyFilter retry policy, as the retry policy on the Ingress Gateway side handles client-facing timeouts.
 
 ### Interceptor Connection Pool

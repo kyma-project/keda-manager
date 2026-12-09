@@ -1106,6 +1106,208 @@ func TestSFnApplyAddonMigrationIsIdempotent(t *testing.T) {
 		client.ObjectKey{Name: v1alpha1.DefaultAddonNamespace}, ns))
 }
 
+// TestSFnApplyAddonHostileInstalledNamespace is the confused-deputy regression
+// for #1014 at the state-function level. TestInstalledNamespaceOrDefault proves
+// the allowlist in isolation; this proves sFnApplyAddon honours it end-to-end:
+// a forged keda.kyma-project.io/addon-installed-namespace pointing at an
+// arbitrary victim namespace must NOT make the operator issue a Delete against
+// that namespace during migration cleanup. The operator holds cluster-wide
+// delete power, so a redirected cleanup is a privilege-escalation primitive.
+//
+// A Delete interceptor records the namespace of every delete the reconcile
+// issues and fails the test the instant one targets victim-ns, which is a
+// stronger assertion than "a decoy survived" (it also catches a delete issued
+// under a different GVK than the decoy).
+func TestSFnApplyAddonHostileInstalledNamespace(t *testing.T) {
+	t.Chdir("../..")
+
+	srv := addonManifestServer(t)
+	httpClient := srv.Client()
+	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
+
+	scheme := apiruntime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	const victimNS = "victim-ns"
+
+	instance := v1alpha1.Keda{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default",
+			Namespace: "kyma-system",
+			Annotations: map[string]string{
+				v1alpha1.AnnotationAddonEnabled:          "true",
+				v1alpha1.AnnotationAddonInstalledVersion: v1alpha1.DefaultAddonVersion,
+				// Forged install-namespace: an attacker aims cleanup at victim-ns.
+				v1alpha1.AnnotationAddonInstalledNamespace: victimNS,
+			},
+		},
+	}
+
+	// A bystander resource in the victim namespace carrying the module label.
+	// A redirected cleanup would delete it; the allowlist must leave it alone.
+	decoy := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]interface{}{
+			"name":      "innocent-workload",
+			"namespace": victimNS,
+			"labels":    map[string]interface{}{kymaModuleLabel: kymaModuleLabelValue},
+		},
+	}}
+
+	var deletedNamespaces []string
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(&instance, decoy).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if ns := obj.GetNamespace(); ns != "" {
+					deletedNamespaces = append(deletedNamespaces, ns)
+				}
+				require.NotEqual(t, victimNS, obj.GetNamespace(),
+					"sFnApplyAddon must never delete from the forged install namespace (#1014 confused deputy)")
+				return cl.Delete(ctx, obj, opts...)
+			},
+		}).Build()
+
+	r := &fsm{
+		log: zap.NewNop().Sugar(),
+		K8s: K8s{Client: c},
+		Cfg: Cfg{HTTPClient: httpClient},
+	}
+	s := &systemState{instance: instance}
+
+	_, _, err := sFnApplyAddon(context.Background(), r, s)
+	require.NoError(t, err)
+
+	// The bystander in victim-ns is untouched. This is a sanity backstop, not the
+	// load-bearing assertion: cleanupOldAddon only deletes manifest-named objects,
+	// so an arbitrarily-named decoy would survive even with the allowlist removed.
+	// The Delete interceptor below is what actually proves the property.
+	stillThere := &unstructured.Unstructured{}
+	stillThere.SetGroupVersionKind(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"})
+	require.NoError(t, c.Get(context.Background(),
+		client.ObjectKey{Name: "innocent-workload", Namespace: victimNS}, stillThere),
+		"a resource in the forged namespace must survive — cleanup must not be redirected there")
+
+	// Load-bearing: no delete the reconcile issued targeted the victim namespace.
+	// With the allowlist removed, installedNamespaceOrDefault returns victim-ns,
+	// the migration branch fires, cleanupOldAddon rewrites the manifest Deployment
+	// into victim-ns and deletes it there — which this assertion (and the
+	// interceptor) catch.
+	require.NotContains(t, deletedNamespaces, victimNS)
+
+	// Cleanup was (correctly) aimed at the hardcoded namespace, and that
+	// namespace was created for the fresh install.
+	targetNS := &corev1.Namespace{}
+	require.NoError(t, c.Get(context.Background(),
+		client.ObjectKey{Name: v1alpha1.DefaultAddonNamespace}, targetNS),
+		"the hardcoded keda-http-addon-system namespace must be created")
+
+	// Note: we intentionally do NOT assert on the persisted
+	// addon-installed-namespace annotation here. sFnApplyAddon only rewrites it
+	// after a successful apply of the add-on manifest, and controller-runtime's
+	// fake client cannot server-side apply the add-on's typed objects (the same
+	// limitation documented on TestSFnApplyAddonMigration). The confused-deputy
+	// property under test — that a forged namespace never redirects a delete — is
+	// covered by the Delete interceptor above.
+}
+
+// TestSFnDeleteAddonHostileInstalledNamespace is the confused-deputy regression
+// for the DELETE path (#1014). sFnDeleteAddon is the more direct attack surface
+// than the apply path: it is the explicit uninstall flow and it reads the
+// operator-written keda.kyma-project.io/addon-installed-namespace twice —
+// to re-fetch the manifest for a by-coordinate delete (addon.go:545) and to
+// delete the PeerAuthentication (addon.go:557). A forged value there, on a cold
+// operator restart where r.AddonObjs is empty, must not aim either delete at an
+// arbitrary namespace. installedNamespaceOrDefault's allowlist is what prevents
+// it; this test proves it is honoured at the delete read site, not just the
+// apply read site (a regression dropping the allowlist only at line 536 would
+// otherwise pass every other test).
+func TestSFnDeleteAddonHostileInstalledNamespace(t *testing.T) {
+	t.Chdir("../..")
+
+	srv := addonManifestServer(t)
+	httpClient := srv.Client()
+	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
+
+	scheme := apiruntime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	const victimNS = "victim-ns"
+
+	instance := v1alpha1.Keda{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default",
+			Namespace: "kyma-system",
+			Annotations: map[string]string{
+				// A version is recorded (so the delete does the by-coordinate
+				// re-fetch) but the install namespace is forged.
+				v1alpha1.AnnotationAddonInstalledVersion:   v1alpha1.DefaultAddonVersion,
+				v1alpha1.AnnotationAddonInstalledNamespace: victimNS,
+			},
+		},
+	}
+
+	// Bystander in the victim namespace carrying the module label.
+	decoy := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]interface{}{
+			"name":      "innocent-workload",
+			"namespace": victimNS,
+			"labels":    map[string]interface{}{kymaModuleLabel: kymaModuleLabelValue},
+		},
+	}}
+
+	var deletedNamespaces []string
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(&instance, decoy).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if ns := obj.GetNamespace(); ns != "" {
+					deletedNamespaces = append(deletedNamespaces, ns)
+				}
+				require.NotEqual(t, victimNS, obj.GetNamespace(),
+					"sFnDeleteAddon must never delete from the forged install namespace (#1014 confused deputy)")
+				return cl.Delete(ctx, obj, opts...)
+			},
+		}).Build()
+
+	r := &fsm{
+		log: zap.NewNop().Sugar(),
+		K8s: K8s{Client: c},
+		Cfg: Cfg{HTTPClient: httpClient},
+	}
+	// Cold restart: nothing cached, so delete must re-fetch by coordinate using
+	// the (forged) installed-namespace annotation — the allowlist must rewrite it
+	// to the hardcoded namespace before any delete fires.
+	r.AddonObjs = nil
+	s := &systemState{instance: instance}
+
+	_, _, err := sFnDeleteAddon(context.Background(), r, s)
+	require.NoError(t, err)
+
+	// Guard against a vacuous pass: sFnDeleteAddon returns early (no fetch, no
+	// delete) when no installed version is recorded. The forged CR sets
+	// AnnotationAddonInstalledVersion, so the cold-restart re-fetch MUST run and
+	// issue real deletes — assert at least one fired and that it (correctly)
+	// targeted the hardcoded namespace, not the forged one.
+	require.NotEmpty(t, deletedNamespaces,
+		"delete flow must actually issue deletes, else the hostile assertion is vacuous")
+	require.Contains(t, deletedNamespaces, v1alpha1.DefaultAddonNamespace,
+		"deletes must be aimed at the hardcoded namespace")
+
+	// No delete targeted the victim namespace.
+	require.NotContains(t, deletedNamespaces, victimNS)
+
+	// The bystander survives.
+	stillThere := &unstructured.Unstructured{}
+	stillThere.SetGroupVersionKind(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"})
+	require.NoError(t, c.Get(context.Background(),
+		client.ObjectKey{Name: "innocent-workload", Namespace: victimNS}, stillThere),
+		"a resource in the forged namespace must survive the delete flow")
+}
+
 // TestEnsureNamespace covers the istio-injection label handling on the add-on
 // namespace. Kyma's Istio injector only injects sidecars into a namespace
 // labelled istio-injection=enabled, so ensureNamespace must set that label when
