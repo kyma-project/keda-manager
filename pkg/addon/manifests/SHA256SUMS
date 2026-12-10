@@ -1,0 +1,7 @@
+# KEDA HTTP add-on vendored manifests - sha256 (issue #1010)
+# version: 0.16.0
+# source:  https://github.com/kedacore/http-add-on/releases/download/v0.16.0/keda-add-ons-http-0.16.0-crds.yaml
+# source:  https://github.com/kedacore/http-add-on/releases/download/v0.16.0/keda-add-ons-http-0.16.0.yaml
+# regenerate with: make update-addon-manifests ADDON_VERSION=0.16.0
+242e4f097caface635523495d5ae3bfb780b27559826794c938c957ee50bad98  keda-add-ons-http-0.16.0-crds.yaml
+eea0e57bb2ede0ab712a918a24df09b1fa0e8948880773b16920c3fbf05d3953  keda-add-ons-http-0.16.0.yaml

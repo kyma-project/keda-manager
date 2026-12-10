@@ -31,7 +31,10 @@ COPY --chown=65532:65532 --from=builder /app/keda.yaml .
 COPY --chown=65532:65532 --from=builder /app/keda-networkpolicies.yaml .
 COPY --chown=65532:65532 --from=builder /app/keda-addon-networkpolicies.yaml .
 # Copy the CA bundle from the builder so the manager can verify TLS certificates
-# when fetching addon manifests from GitHub.
+# on outbound connections (Kubernetes API server, webhooks, client-go auth
+# plugins). On the scratch base this is the only trust store. The HTTP add-on
+# manifests are no longer fetched over the network — they are vendored under
+# pkg/addon/manifests and compiled into the binary via go:embed (issue #1010).
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 USER 65532:65532
 

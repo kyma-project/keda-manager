@@ -12,6 +12,9 @@ jobs:
   unit-tests:
     uses: ./.github/workflows/_unit-tests.yaml
 
+  verify-addon-manifests:
+    uses: ./.github/workflows/_verify-addon-manifests.yaml
+
   check-fips-image-versions:
     uses: ./.github/workflows/_check-fips-image-versions.yaml
     with:

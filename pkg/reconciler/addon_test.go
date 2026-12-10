@@ -830,3 +830,76 @@ func hasPeerAuthentication(objs []unstructured.Unstructured) bool {
 	}
 	return false
 }
+
+// TestLoadAddonObjs exercises the full assembly pipeline loadAddonObjs drives:
+// embedded manifest load (no network), namespace override, NetworkPolicies, and
+// the Istio PeerAuthentication attachment. NetworkPolicies does os.Open from
+// CWD, so the test chdirs to the repo root where keda-addon-networkpolicies.yaml
+// lives (the embed in pkg/addon does NOT cover that loose file).
+func TestLoadAddonObjs(t *testing.T) {
+	// repo root is two levels up from pkg/reconciler; that is where
+	// keda-addon-networkpolicies.yaml is COPY'd/served from.
+	t.Chdir("../..")
+
+	const version = v1alpha1.DefaultAddonVersion
+	const ns = "keda-http-addon-system"
+
+	t.Run("loads and assembles with no network, overrides namespace", func(t *testing.T) {
+		objs, err := loadAddonObjs(version, ns, false)
+		require.NoError(t, err)
+		require.NotEmpty(t, objs)
+
+		// Every namespaced object must carry the target namespace; the embedded
+		// manifest ships upstream's default namespace, overrideNamespace rewrites it.
+		for i := range objs {
+			if objs[i].GetNamespace() != "" {
+				require.Equal(t, ns, objs[i].GetNamespace(),
+					"object %s/%s was not re-namespaced", objs[i].GetKind(), objs[i].GetName())
+			}
+		}
+
+		// NetworkPolicies must be appended (proves the os.Open path ran).
+		npCount := 0
+		for i := range objs {
+			if objs[i].GetKind() == "NetworkPolicy" {
+				npCount++
+			}
+		}
+		require.Positive(t, npCount, "expected NetworkPolicies to be appended")
+
+		// CRDs-first ordering from LoadResources must survive the pipeline.
+		crdPrefix := true
+		sawNonCRD := false
+		for i := range objs {
+			isCRD := objs[i].GetKind() == "CustomResourceDefinition"
+			if isCRD && sawNonCRD {
+				crdPrefix = false
+				break
+			}
+			if !isCRD {
+				sawNonCRD = true
+			}
+		}
+		require.True(t, crdPrefix, "all CRDs must precede non-CRD resources")
+	})
+
+	t.Run("no Istio PeerAuthentication when injection is disabled", func(t *testing.T) {
+		objs, err := loadAddonObjs(version, ns, false)
+		require.NoError(t, err)
+		require.False(t, hasPeerAuthentication(objs),
+			"PeerAuthentication must not be attached without Istio injection")
+	})
+
+	t.Run("attaches Istio PeerAuthentication when injection is enabled", func(t *testing.T) {
+		objs, err := loadAddonObjs(version, ns, true)
+		require.NoError(t, err)
+		require.True(t, hasPeerAuthentication(objs),
+			"PeerAuthentication must be attached with Istio injection")
+	})
+
+	t.Run("unknown version errors instead of calling the network", func(t *testing.T) {
+		_, err := loadAddonObjs("9.9.9", ns, false)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "not vendored")
+	})
+}
