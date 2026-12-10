@@ -45,7 +45,7 @@ func verify(utils *utils.TestUtils, hpa *v2.HorizontalPodAutoscaler) error {
 
 	utils.Logger.Infof("Checking HPA minreplicas: %d == 1", *hpa.Spec.MinReplicas)
 	if *hpa.Spec.MinReplicas != 1 {
-		return fmt.Errorf("hpa '%s' has minReplicas == '%d', expected 1", hpa.Name, hpa.Spec.MinReplicas)
+		return fmt.Errorf("hpa '%s' has minReplicas == '%d', expected 1", hpa.Name, *hpa.Spec.MinReplicas)
 	}
 
 	utils.Logger.Infof("Checking HPA maxreplicas: %d == 5", hpa.Spec.MaxReplicas)
