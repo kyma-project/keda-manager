@@ -1,0 +1,20 @@
+name: verify addon manifests
+
+on:
+  workflow_call:
+
+jobs:
+  verify-addon-manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+      - name: verify vendored add-on manifests match SHA256SUMS
+        # Integrity gate for issue #1010: the KEDA HTTP add-on manifests are
+        # vendored under pkg/addon/manifests/ and compiled into the binary via
+        # go:embed. This fails the PR if the embedded bytes do not match the
+        # committed checksums, so an edit that bypassed update-addon-manifests.sh
+        # is caught here. No network access.
+        run: bash hack/verify-addon-manifests.sh
