@@ -47,35 +47,40 @@ kubectl annotate keda -n kyma-system default \
 The HTTP Add-on is always installed in the dedicated `keda-http-addon-system` namespace. The namespace is fixed and cannot be changed. Keda Manager creates it automatically if it doesn't exist.
 
 > ### Caution:
-> In earlier versions, you could select the install namespace with the now-removed `keda.kyma-project.io/addon-namespace` annotation. When you upgrade, Keda Manager migrates an add-on from the default `kyma-system` namespace to `keda-http-addon-system` automatically. It does not migrate an add-on that you installed in a custom namespace with the old annotation. Remove the leftover resources yourself.
->
-> Removing the old Interceptor and its Service breaks routing for any `HTTPScaledObject` that still points to the custom namespace, so scale-to-zero workloads behind it stop responding until the add-on runs in `keda-http-addon-system` and you repoint their routes. Follow the steps in order to avoid an outage.
->
-> **Step 1: Confirm the add-on runs in `keda-http-addon-system`.** Do not delete anything until the new Interceptor is `Running`:
->
-> ```bash
-> kubectl -n keda-http-addon-system get deployments,pods
-> ```
->
-> **Step 2: Repoint your routes.** Update every APIRule (or other ingress) that targets the old Interceptor Service so it points to `keda-add-ons-http-interceptor-proxy` in `keda-http-addon-system`.
->
-> **Step 3: Delete the namespaced leftovers from your custom namespace.** The `kyma-project.io/module=keda` label is on every resource of the Keda module, but the namespace scope here keeps the deletion inside your custom namespace:
->
-> ```bash
-> kubectl -n <your-custom-namespace> delete deployments,services,serviceaccounts,roles,rolebindings,scaledobjects,networkpolicies,peerauthentications \
->   -l kyma-project.io/module=keda
-> ```
->
-> **Step 4: Delete only the cluster-scoped leftovers of the old add-on.** Do **not** run `kubectl delete clusterroles,clusterrolebindings -l kyma-project.io/module=keda`. That label is shared by Keda Manager, core KEDA, and the new add-on in `keda-http-addon-system`, so the selector would delete the RBAC of the live module and break it. Instead, list the ClusterRoleBindings and delete only the ones whose subjects point to a ServiceAccount in your custom namespace, then delete the matching ClusterRoles by name:
->
-> ```bash
-> kubectl get clusterrolebindings -l kyma-project.io/module=keda -o wide
-> # Inspect the SUBJECTS column, then delete only the leftovers of the old namespace:
-> kubectl delete clusterrolebinding <name> ...
-> kubectl delete clusterrole <name> ...
-> ```
->
-> Do not delete the `http.keda.sh` CustomResourceDefinitions by hand. They are shared cluster-wide and Keda Manager removes them through the normal disable path once no HTTPScaledObjects remain.
+> In earlier versions, you could select the install namespace with the now-removed `keda.kyma-project.io/addon-namespace` annotation. When you upgrade, Keda Manager migrates an add-on from the default `kyma-system` namespace to `keda-http-addon-system` automatically. It does **not** migrate an add-on that you installed in a **custom** namespace with the old annotation. You must remove the leftovers yourself. See [Migrating From a Custom Namespace](#migrating-from-a-custom-namespace).
+
+### Migrating From a Custom Namespace
+
+If an earlier version installed the add-on in a **custom** namespace through the removed `keda.kyma-project.io/addon-namespace` annotation, Keda Manager does not migrate it. Remove the leftovers yourself.
+
+> ### Caution:
+> Removing the old Interceptor and its Service breaks routing for any `HTTPScaledObject` that still points to the custom namespace. Scale-to-zero workloads behind it stop responding until the add-on runs in `keda-http-addon-system` and you repoint their routes. Follow the steps in order to avoid an outage.
+
+**Step 1: Confirm the add-on runs in `keda-http-addon-system`.** Do not delete anything until the new Interceptor is `Running`:
+
+```bash
+kubectl -n keda-http-addon-system get deployments,pods
+```
+
+**Step 2: Repoint your routes.** Update every APIRule (or other ingress) that targets the old Interceptor Service so it points to `keda-add-ons-http-interceptor-proxy` in `keda-http-addon-system`.
+
+**Step 3: Delete the namespaced leftovers from your custom namespace.** The `kyma-project.io/module=keda` label is on every resource of the Keda module, but the namespace scope here keeps the deletion inside your custom namespace:
+
+```bash
+kubectl -n <your-custom-namespace> delete deployments,services,serviceaccounts,roles,rolebindings,scaledobjects,networkpolicies,peerauthentications \
+  -l kyma-project.io/module=keda
+```
+
+**Step 4: Delete only the cluster-scoped leftovers of the old add-on.** Do **not** run `kubectl delete clusterroles,clusterrolebindings -l kyma-project.io/module=keda`. That label is shared by Keda Manager, core KEDA, and the new add-on in `keda-http-addon-system`, so the selector would delete the RBAC of the live module and break it. Instead, list the ClusterRoleBindings and delete only the ones whose subjects point to a ServiceAccount in your custom namespace, then delete the matching ClusterRoles by name:
+
+```bash
+kubectl get clusterrolebindings -l kyma-project.io/module=keda -o wide
+# Inspect the SUBJECTS column, then delete only the leftovers of the old namespace:
+kubectl delete clusterrolebinding <name> ...
+kubectl delete clusterrole <name> ...
+```
+
+Do not delete the `http.keda.sh` CustomResourceDefinitions by hand. They are shared cluster-wide and Keda Manager removes them through the normal disable path once no HTTPScaledObjects remain.
 
 ### Disabling the HTTP Add-on
 
