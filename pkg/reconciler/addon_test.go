@@ -19,6 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -1306,6 +1308,178 @@ func TestSFnDeleteAddonHostileInstalledNamespace(t *testing.T) {
 	require.NoError(t, c.Get(context.Background(),
 		client.ObjectKey{Name: "innocent-workload", Namespace: victimNS}, stillThere),
 		"a resource in the forged namespace must survive the delete flow")
+}
+
+// addonCondition returns the "AddonInstalled" condition on the instance, or a
+// zero Condition if absent. The type string mirrors v1alpha1's unexported
+// conditionTypeAddon ("AddonInstalled").
+func addonCondition(instance *v1alpha1.Keda) metav1.Condition {
+	for _, c := range instance.Status.Conditions {
+		if c.Type == "AddonInstalled" {
+			return c
+		}
+	}
+	return metav1.Condition{}
+}
+
+// driveToResult runs a state-fn chain to the terminal tuple that carries the
+// ctrl.Result. sFnApplyAddon's stop* helpers embed the result inside the
+// sFnUpdateStatus → sFnEmitEventfunc chain, so a single call never exposes it;
+// this walks the chain with a status-capable client and a no-op event recorder.
+// Returns nil when the chain terminates without a result (i.e. stopWithNoRequeue
+// — which is exactly the pre-fix stall this guards against).
+func driveToResult(t *testing.T, r *fsm, s *systemState, fn stateFn) *ctrl.Result {
+	t.Helper()
+	if r.EventRecorder == nil {
+		r.EventRecorder = events.NewFakeRecorder(16)
+	}
+	var res *ctrl.Result
+	for i := 0; fn != nil && i < 10; i++ {
+		var err error
+		fn, res, err = fn(context.Background(), r, s)
+		require.NoError(t, err)
+		if res != nil {
+			return res
+		}
+	}
+	return res
+}
+
+// TestSFnApplyAddonRequeuesOnTransientNamespaceError is the regression for the
+// stall bug: ensureNamespace does a Get before Create/Update, so a transient
+// API-server error (429/503) on that Get returns an error. sFnApplyAddon used
+// to answer that with stopWithNoRequeue, which parks the install until some
+// unrelated watch event wakes the controller. It must requeue instead.
+func TestSFnApplyAddonRequeuesOnTransientNamespaceError(t *testing.T) {
+	t.Chdir("../..")
+
+	scheme := apiruntime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	instance := v1alpha1.Keda{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default",
+			Namespace: "kyma-system",
+			Annotations: map[string]string{
+				v1alpha1.AnnotationAddonEnabled: "true",
+			},
+		},
+	}
+
+	// Inject a transient 503 on the add-on namespace Get (the first client call
+	// sFnApplyAddon makes). Other objects are unaffected.
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&instance).
+		WithStatusSubresource(&instance).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Namespace); ok && key.Name == v1alpha1.DefaultAddonNamespace {
+					return apierrors.NewServiceUnavailable("apiserver is having a moment")
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+
+	r := &fsm{log: zap.NewNop().Sugar(), K8s: K8s{Client: c}}
+	s := &systemState{instance: instance}
+
+	next, _, err := sFnApplyAddon(context.Background(), r, s)
+	require.NoError(t, err)
+
+	// The failure is surfaced on the CR...
+	cond := addonCondition(&s.instance)
+	require.Equal(t, v1alpha1.ConditionReasonAddonInstallErr, cond.Reason)
+	require.Equal(t, metav1.ConditionFalse, cond.Status)
+
+	// ...and the reconcile schedules a retry rather than stalling until an
+	// unrelated watch event. Pre-fix this returned stopWithNoRequeue (nil result).
+	res := driveToResult(t, r, s, next)
+	require.NotNil(t, res, "transient namespace error must requeue, not stop")
+	require.Positive(t, res.RequeueAfter, "requeue must schedule a retry")
+
+	// The install did not proceed: the dedicated namespace was never created.
+	gotNS := &corev1.Namespace{}
+	require.Error(t,
+		c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.DefaultAddonNamespace}, gotNS),
+		"no install side effects on a transient namespace error")
+}
+
+// TestSFnApplyAddonRequeuesOnMigrationCleanupError is the regression for the
+// swallowed-cleanup bug: cleanupOldAddon used to return nothing, so a failed
+// migration (old resources in kyma-system cannot be deleted) produced only a
+// warn log and the reconcile proceeded to install into the new namespace,
+// leaving the old copy orphaned with no CR signal. The error must now surface
+// on the CR and requeue.
+func TestSFnApplyAddonRequeuesOnMigrationCleanupError(t *testing.T) {
+	t.Chdir("../..")
+
+	srv := addonManifestServer(t)
+	httpClient := srv.Client()
+	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
+
+	scheme := apiruntime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	// prevNS = kyma-system (legacy, allowlisted) differs from the hardcoded
+	// target, so the namespace-migration branch fires and calls cleanupOldAddon.
+	instance := v1alpha1.Keda{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default",
+			Namespace: "kyma-system",
+			Annotations: map[string]string{
+				v1alpha1.AnnotationAddonEnabled:            "true",
+				v1alpha1.AnnotationAddonInstalledVersion:   v1alpha1.DefaultAddonVersion,
+				v1alpha1.AnnotationAddonInstalledNamespace: legacyAddonNamespace,
+			},
+		},
+	}
+	oldDeployment := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]interface{}{
+			"name":      "keda-add-ons-http-operator",
+			"namespace": legacyAddonNamespace,
+		},
+	}}
+
+	// Fail the cleanup delete in the legacy namespace with a non-NotFound error.
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(&instance, oldDeployment).
+		WithStatusSubresource(&instance).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if obj.GetNamespace() == legacyAddonNamespace {
+					return apierrors.NewServiceUnavailable("cannot delete during migration")
+				}
+				return cl.Delete(ctx, obj, opts...)
+			},
+		}).Build()
+
+	r := &fsm{
+		log: zap.NewNop().Sugar(),
+		K8s: K8s{Client: c},
+		Cfg: Cfg{HTTPClient: httpClient},
+	}
+	s := &systemState{instance: instance}
+
+	next, _, err := sFnApplyAddon(context.Background(), r, s)
+	require.NoError(t, err)
+
+	// Failure surfaced on the CR.
+	cond := addonCondition(&s.instance)
+	require.Equal(t, v1alpha1.ConditionReasonAddonInstallErr, cond.Reason)
+	require.Equal(t, metav1.ConditionFalse, cond.Status)
+
+	// Did NOT advance to installed: the installed-namespace annotation must not
+	// have been flipped to the new namespace while the old copy still lingers.
+	require.NotEqual(t, v1alpha1.DefaultAddonNamespace,
+		s.instance.GetAnnotations()[v1alpha1.AnnotationAddonInstalledNamespace],
+		"must not record a successful install while migration cleanup is failing")
+
+	// And it requeues to retry the cleanup (pre-fix: swallowed → stopWithNoRequeue).
+	res := driveToResult(t, r, s, next)
+	require.NotNil(t, res, "failed migration cleanup must requeue, not stop")
+	require.Positive(t, res.RequeueAfter)
 }
 
 // TestEnsureNamespace covers the istio-injection label handling on the add-on

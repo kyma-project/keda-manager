@@ -118,6 +118,12 @@ const (
 	httpScaledObjectKind    = "HTTPScaledObject"
 
 	guardAddonInUseRequeue = 30 * time.Second
+	// addonRetryRequeue is how long to wait before retrying the add-on install
+	// after a transient failure (API-server 429/503 on namespace ensure, add-on
+	// manifest fetch, or migration cleanup). Without a requeue these paths stop
+	// with no requeue and the install stalls until an unrelated watch event wakes
+	// the controller — which may be minutes away or never.
+	addonRetryRequeue = 30 * time.Second
 )
 
 var namespaceEnvVars = map[string]struct{}{
@@ -464,17 +470,30 @@ func sFnApplyAddon(ctx context.Context, r *fsm, s *systemState) (stateFn, *ctrl.
 	if err := ensureNamespace(ctx, r, targetNS, cfg.IstioInjection); err != nil {
 		r.log.With("err", err).Error("failed to ensure addon namespace")
 		v1alpha1.SetAddonCondition(&s.instance, metav1.ConditionFalse, v1alpha1.ConditionReasonAddonInstallErr, err.Error())
-		return stopWithNoRequeue()
+		// Requeue: ensureNamespace does a Get before Create/Update, so a transient
+		// API-server error (429/503) must retry, not stall until an external watch
+		// event wakes the controller.
+		return stopWithRequeueAfter(addonRetryRequeue)
 	}
 
 	if prevVersion != "" {
 		switch {
 		case prevNS != targetNS:
 			r.log.Infof("addon namespace changed %s -> %s, removing old resources", prevNS, targetNS)
-			cleanupOldAddon(ctx, r, prevVersion, prevNS)
+			if err := cleanupOldAddon(ctx, r, prevVersion, prevNS); err != nil {
+				r.log.With("err", err).Error("failed to clean up old addon during namespace migration")
+				v1alpha1.SetAddonCondition(&s.instance, metav1.ConditionFalse, v1alpha1.ConditionReasonAddonInstallErr, err.Error())
+				// Do not install into the new namespace while old resources linger:
+				// requeue so the migration cleanup is retried.
+				return stopWithRequeueAfter(addonRetryRequeue)
+			}
 		case prevVersion != version:
 			r.log.Infof("addon version changed %s -> %s, removing old resources", prevVersion, version)
-			cleanupOldAddon(ctx, r, prevVersion, targetNS)
+			if err := cleanupOldAddon(ctx, r, prevVersion, targetNS); err != nil {
+				r.log.With("err", err).Error("failed to clean up old addon during version upgrade")
+				v1alpha1.SetAddonCondition(&s.instance, metav1.ConditionFalse, v1alpha1.ConditionReasonAddonInstallErr, err.Error())
+				return stopWithRequeueAfter(addonRetryRequeue)
+			}
 		}
 	}
 
@@ -483,7 +502,8 @@ func sFnApplyAddon(ctx context.Context, r *fsm, s *systemState) (stateFn, *ctrl.
 	if err != nil {
 		r.log.With("err", err).Error("failed to fetch addon resources")
 		v1alpha1.SetAddonCondition(&s.instance, metav1.ConditionFalse, v1alpha1.ConditionReasonAddonInstallErr, err.Error())
-		return stopWithNoRequeue()
+		// Manifest fetch hits GitHub; a transient network/5xx failure must retry.
+		return stopWithRequeueAfter(addonRetryRequeue)
 	}
 
 	if applyErr := applyObjects(ctx, r, objs); applyErr != nil {
@@ -581,14 +601,24 @@ func sFnDeleteAddon(ctx context.Context, r *fsm, s *systemState) (stateFn, *ctrl
 	return stopWithNoRequeue()
 }
 
-func cleanupOldAddon(ctx context.Context, r *fsm, version, namespace string) {
+// cleanupOldAddon removes the add-on resources recorded at a previous version
+// and/or namespace during a migration or upgrade. It returns an error if the
+// old manifest cannot be fetched or any resource fails to delete, so the caller
+// can surface it on the CR and requeue instead of silently installing the new
+// copy while the old resources linger.
+func cleanupOldAddon(ctx context.Context, r *fsm, version, namespace string) error {
 	objs, err := fetchAddonObjs(r, version, namespace, false)
 	if err != nil {
-		r.log.With("err", err).Warn("failed to fetch old addon manifest for cleanup")
-		return
+		return fmt.Errorf("fetch old addon manifest for cleanup (v%s, ns %s): %w", version, namespace, err)
 	}
-	_ = deleteObjects(ctx, r, objs)
-	_ = deletePeerAuthentication(ctx, r, namespace)
+	var cleanupErr error
+	if err := deleteObjects(ctx, r, objs); err != nil {
+		cleanupErr = errors.Join(cleanupErr, err)
+	}
+	if err := deletePeerAuthentication(ctx, r, namespace); err != nil {
+		cleanupErr = errors.Join(cleanupErr, err)
+	}
+	return cleanupErr
 }
 
 func deleteAddonObjs(ctx context.Context, r *fsm) error {
