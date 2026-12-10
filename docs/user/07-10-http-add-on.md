@@ -47,7 +47,7 @@ kubectl annotate keda -n kyma-system default \
 The HTTP Add-on is always installed in the dedicated `keda-http-addon-system` namespace. The namespace is fixed and cannot be changed. Keda Manager creates it automatically if it doesn't exist.
 
 > ### Caution:
-> In earlier versions, you could select the install namespace with the now-removed `keda.kyma-project.io/addon-namespace` annotation. When you upgrade, Keda Manager migrates an add-on from the default `kyma-system` namespace to `keda-http-addon-system` automatically. It does **not** migrate an add-on that you installed in a **custom** namespace with the old annotation. Remove the leftover resources yourself.
+> In earlier versions, you could select the install namespace with the now-removed `keda.kyma-project.io/addon-namespace` annotation. When you upgrade, Keda Manager migrates an add-on from the default `kyma-system` namespace to `keda-http-addon-system` automatically. It does not migrate an add-on that you installed in a custom namespace with the old annotation. Remove the leftover resources yourself.
 >
 > First, delete the namespaced resources from your custom namespace:
 >
