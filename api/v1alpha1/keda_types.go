@@ -92,13 +92,20 @@ const (
 	ConditionReasonAddonInUse      = "HTTPAddonInUse"
 
 	AnnotationAddonEnabled        = "keda.kyma-project.io/addon-enabled"
-	AnnotationAddonNamespace      = "keda.kyma-project.io/addon-namespace"
 	AnnotationAddonIstioInjection = "keda.kyma-project.io/addon-istio-injection"
 
 	AnnotationAddonInstalledVersion   = "keda.kyma-project.io/addon-installed-version"
 	AnnotationAddonInstalledNamespace = "keda.kyma-project.io/addon-installed-namespace"
 
-	DefaultAddonNamespace = "kyma-system"
+	// DefaultAddonNamespace is the dedicated, non-configurable namespace the
+	// HTTP add-on is always installed into. It is intentionally separate from
+	// kyma-system (where core KEDA and keda-manager run) and is NOT derived from
+	// any user-supplied annotation: the install namespace used to be selectable
+	// via keda.kyma-project.io/addon-namespace, which let a principal with
+	// update on the Keda CR aim the operator's cluster-scoped ServiceAccount at
+	// any namespace (confused-deputy / privilege escalation, issue #1014). The
+	// annotation was removed and the namespace hardcoded here.
+	DefaultAddonNamespace = "keda-http-addon-system"
 	DefaultAddonVersion   = "0.16.0"
 )
 
@@ -456,17 +463,18 @@ func SetAddonCondition(instance *Keda, status metav1.ConditionStatus, reason, ms
 }
 
 // AddonCfg holds the addon configuration read from the Keda CR annotations.
+// The install namespace is intentionally NOT part of this struct: it is fixed
+// to DefaultAddonNamespace and must never be derived from user input (#1014).
 type AddonCfg struct {
 	Enabled        bool
-	Namespace      string
 	IstioInjection bool
 }
 
+// EffectiveNamespace returns the namespace the HTTP add-on is installed into.
+// It is always DefaultAddonNamespace; the value is hardcoded and cannot be
+// influenced by any annotation on the Keda CR (#1014).
 func (a AddonCfg) EffectiveNamespace() string {
-	if a.Namespace == "" {
-		return DefaultAddonNamespace
-	}
-	return a.Namespace
+	return DefaultAddonNamespace
 }
 
 func ReadAddonCfg(instance *Keda) AddonCfg {
@@ -476,7 +484,6 @@ func ReadAddonCfg(instance *Keda) AddonCfg {
 	}
 	return AddonCfg{
 		Enabled:        strings.EqualFold(ann[AnnotationAddonEnabled], "true"),
-		Namespace:      ann[AnnotationAddonNamespace],
 		IstioInjection: strings.EqualFold(ann[AnnotationAddonIstioInjection], "true"),
 	}
 }

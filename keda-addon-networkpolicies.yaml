@@ -431,10 +431,6 @@ spec:
       podSelector:
         matchLabels:
           app: keda-operator
-    # Allow from KEDA operator in the same namespace (when addon is in kyma-system)
-    - podSelector:
-        matchLabels:
-          app: keda-operator
 ---
 # ── Interceptor: allow Istio sidecar stats scrape on 15090 ──
 apiVersion: networking.k8s.io/v1
