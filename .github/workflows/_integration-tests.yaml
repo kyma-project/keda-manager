@@ -61,7 +61,7 @@ jobs:
         env:
           IMG: ${{ inputs.image }}
 
-      - uses: kyma-project/terraform-module/.github/actions/force-delete-sap-btp-subaccount@8d899a8a267d005c7b9ee04d736456f9bf217f7f # 1.0.0
+      - uses: kyma-project/terraform-module/.github/actions/force-delete-sap-btp-subaccount@4e57d71121109d10c10c1c201f55e833365d7b2a # 1.1.1
         if: always()
         with:
           btp_subaccount_id: ${{ steps.create-btp-resources.outputs.subaccount_id }}
@@ -99,7 +99,7 @@ jobs:
           make -C hack/ci http-addon-scale-to-zero
         env:
           IMG: ${{ inputs.image }}
-      - uses: kyma-project/terraform-module/.github/actions/force-delete-sap-btp-subaccount@8d899a8a267d005c7b9ee04d736456f9bf217f7f # 1.0.0
+      - uses: kyma-project/terraform-module/.github/actions/force-delete-sap-btp-subaccount@4e57d71121109d10c10c1c201f55e833365d7b2a # 1.1.1
         if: always()
         with:
           btp_subaccount_id: ${{ steps.create-btp-resources.outputs.subaccount_id }}
