@@ -51,7 +51,7 @@ The HTTP Add-on is always installed in the dedicated `keda-http-addon-system` na
 
 ### Migrating From a Custom Namespace
 
-If an earlier version installed the add-on in a **custom** namespace through the removed `keda.kyma-project.io/addon-namespace` annotation, Keda Manager does not migrate it. Remove the leftovers yourself.
+If an earlier version installed the add-on in a custom namespace through the removed `keda.kyma-project.io/addon-namespace` annotation, Keda Manager does not migrate it. Remove the leftovers yourself.
 
 > ### Caution:
 > Removing the old Interceptor and its Service breaks routing for any `HTTPScaledObject` that still points to the custom namespace. Scale-to-zero workloads behind it stop responding until the add-on runs in `keda-http-addon-system` and you repoint their routes. Follow the steps in order to avoid an outage.
