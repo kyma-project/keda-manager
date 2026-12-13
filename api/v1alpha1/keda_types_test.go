@@ -213,12 +213,21 @@ func TestReadAddonCfg(t *testing.T) {
 		{"nil annotations", nil, AddonCfg{}},
 		{"empty annotations", map[string]string{}, AddonCfg{}},
 		{
-			"enabled with namespace",
+			"enabled",
 			map[string]string{
-				AnnotationAddonEnabled:   "true",
-				AnnotationAddonNamespace: "custom-ns",
+				AnnotationAddonEnabled: "true",
 			},
-			AddonCfg{Enabled: true, Namespace: "custom-ns"},
+			AddonCfg{Enabled: true},
+		},
+		{
+			// SECURITY (#1014): the removed addon-namespace annotation must be
+			// inert. A value supplied here must not end up anywhere in AddonCfg.
+			"addon-namespace annotation is ignored",
+			map[string]string{
+				AnnotationAddonEnabled:                 "true",
+				"keda.kyma-project.io/addon-namespace": "attacker-ns",
+			},
+			AddonCfg{Enabled: true},
 		},
 		{
 			"enabled case insensitive",
@@ -240,11 +249,10 @@ func TestReadAddonCfg(t *testing.T) {
 }
 
 func TestEffectiveNamespace(t *testing.T) {
-	t.Run("returns default when empty", func(t *testing.T) {
+	t.Run("always returns the hardcoded dedicated namespace", func(t *testing.T) {
+		require.Equal(t, "keda-http-addon-system", DefaultAddonNamespace)
 		require.Equal(t, DefaultAddonNamespace, AddonCfg{}.EffectiveNamespace())
-	})
-	t.Run("returns custom namespace", func(t *testing.T) {
-		require.Equal(t, "my-ns", AddonCfg{Namespace: "my-ns"}.EffectiveNamespace())
+		require.Equal(t, DefaultAddonNamespace, AddonCfg{Enabled: true}.EffectiveNamespace())
 	})
 }
 

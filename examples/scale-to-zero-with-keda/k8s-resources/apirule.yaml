@@ -13,5 +13,5 @@ spec:
     noAuth: true
   service:
     name: keda-add-ons-http-interceptor-proxy
-    namespace: kyma-system # The KEDA HTTP Add-on is installed in the kyma-system namespace by default
+    namespace: keda-http-addon-system # The KEDA HTTP Add-on is always installed in the keda-http-addon-system namespace
     port: 8080
