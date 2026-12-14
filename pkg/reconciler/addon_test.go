@@ -3,9 +3,6 @@ package reconciler
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/kyma-project/keda-manager/api/v1alpha1"
@@ -881,50 +878,6 @@ func TestInstalledNamespaceOrDefault(t *testing.T) {
 	}
 }
 
-// addonRewriteTransport redirects every request to the given test server while
-// preserving the path (so the "crds" vs manifest switch in the handler still
-// works). Mirrors prefixRewriteTransport in the addon package test.
-type addonRewriteTransport struct {
-	base  http.RoundTripper
-	toURL string
-}
-
-func (t *addonRewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	req.URL.Scheme = "http"
-	req.URL.Host = strings.TrimPrefix(t.toURL, "http://")
-	return t.base.RoundTrip(req)
-}
-
-// addonManifestServer returns an httptest server that serves a minimal but
-// valid add-on CRD + manifest for any version, so sFnApplyAddon / cleanupOldAddon
-// can run end-to-end without reaching GitHub. The single Deployment is named
-// like a real add-on resource so namespace overriding and delete-by-coordinate
-// behave realistically.
-func addonManifestServer(t *testing.T) *httptest.Server {
-	t.Helper()
-	const crdYAML = `apiVersion: apiextensions.k8s.io/v1
-kind: CustomResourceDefinition
-metadata:
-  name: httpscaledobjects.http.keda.sh
-`
-	const manifestYAML = `apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: keda-add-ons-http-operator
-  namespace: placeholder
-`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "crds") {
-			_, _ = w.Write([]byte(crdYAML))
-			return
-		}
-		_, _ = w.Write([]byte(manifestYAML))
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
 // TestSFnApplyAddonMigration proves the #1014 migration path: an existing
 // pre-fix install recorded in kyma-system is cleaned up there when the add-on
 // moves to the hardcoded keda-http-addon-system, and a forged addon-namespace
@@ -941,10 +894,6 @@ func TestSFnApplyAddonMigration(t *testing.T) {
 	// to the working directory (addon.NetworkPolicies). Run from the repo root
 	// so that file resolves; t.Chdir is scoped to this test and restored after.
 	t.Chdir("../..")
-
-	srv := addonManifestServer(t)
-	httpClient := srv.Client()
-	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
 
 	scheme := apiruntime.NewScheme()
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
@@ -980,7 +929,6 @@ func TestSFnApplyAddonMigration(t *testing.T) {
 	r := &fsm{
 		log: zap.NewNop().Sugar(),
 		K8s: K8s{Client: c},
-		Cfg: Cfg{HTTPClient: httpClient},
 	}
 	s := &systemState{instance: instance}
 
@@ -1009,10 +957,6 @@ func TestSFnApplyAddonMigration(t *testing.T) {
 // cleanup must not fire and delete it).
 func TestSFnApplyAddonNoMigrationWhenAlreadyInPlace(t *testing.T) {
 	t.Chdir("../..")
-
-	srv := addonManifestServer(t)
-	httpClient := srv.Client()
-	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
 
 	scheme := apiruntime.NewScheme()
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
@@ -1043,7 +987,6 @@ func TestSFnApplyAddonNoMigrationWhenAlreadyInPlace(t *testing.T) {
 	r := &fsm{
 		log: zap.NewNop().Sugar(),
 		K8s: K8s{Client: c},
-		Cfg: Cfg{HTTPClient: httpClient},
 	}
 	s := &systemState{instance: instance}
 
@@ -1068,10 +1011,6 @@ func TestSFnApplyAddonNoMigrationWhenAlreadyInPlace(t *testing.T) {
 func TestSFnApplyAddonMigrationIsIdempotent(t *testing.T) {
 	t.Chdir("../..")
 
-	srv := addonManifestServer(t)
-	httpClient := srv.Client()
-	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
-
 	scheme := apiruntime.NewScheme()
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -1094,7 +1033,6 @@ func TestSFnApplyAddonMigrationIsIdempotent(t *testing.T) {
 	r := &fsm{
 		log: zap.NewNop().Sugar(),
 		K8s: K8s{Client: c},
-		Cfg: Cfg{HTTPClient: httpClient},
 	}
 	s := &systemState{instance: instance}
 
@@ -1122,10 +1060,6 @@ func TestSFnApplyAddonMigrationIsIdempotent(t *testing.T) {
 // under a different GVK than the decoy).
 func TestSFnApplyAddonHostileInstalledNamespace(t *testing.T) {
 	t.Chdir("../..")
-
-	srv := addonManifestServer(t)
-	httpClient := srv.Client()
-	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
 
 	scheme := apiruntime.NewScheme()
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
@@ -1174,7 +1108,6 @@ func TestSFnApplyAddonHostileInstalledNamespace(t *testing.T) {
 	r := &fsm{
 		log: zap.NewNop().Sugar(),
 		K8s: K8s{Client: c},
-		Cfg: Cfg{HTTPClient: httpClient},
 	}
 	s := &systemState{instance: instance}
 
@@ -1228,10 +1161,6 @@ func TestSFnApplyAddonHostileInstalledNamespace(t *testing.T) {
 func TestSFnDeleteAddonHostileInstalledNamespace(t *testing.T) {
 	t.Chdir("../..")
 
-	srv := addonManifestServer(t)
-	httpClient := srv.Client()
-	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
-
 	scheme := apiruntime.NewScheme()
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -1278,7 +1207,6 @@ func TestSFnDeleteAddonHostileInstalledNamespace(t *testing.T) {
 	r := &fsm{
 		log: zap.NewNop().Sugar(),
 		K8s: K8s{Client: c},
-		Cfg: Cfg{HTTPClient: httpClient},
 	}
 	// Cold restart: nothing cached, so delete must re-fetch by coordinate using
 	// the (forged) installed-namespace annotation — the allowlist must rewrite it
@@ -1413,10 +1341,6 @@ func TestSFnApplyAddonRequeuesOnTransientNamespaceError(t *testing.T) {
 func TestSFnApplyAddonRequeuesOnMigrationCleanupError(t *testing.T) {
 	t.Chdir("../..")
 
-	srv := addonManifestServer(t)
-	httpClient := srv.Client()
-	httpClient.Transport = &addonRewriteTransport{base: httpClient.Transport, toURL: srv.URL}
-
 	scheme := apiruntime.NewScheme()
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -1458,7 +1382,6 @@ func TestSFnApplyAddonRequeuesOnMigrationCleanupError(t *testing.T) {
 	r := &fsm{
 		log: zap.NewNop().Sugar(),
 		K8s: K8s{Client: c},
-		Cfg: Cfg{HTTPClient: httpClient},
 	}
 	s := &systemState{instance: instance}
 
@@ -1544,5 +1467,78 @@ func TestEnsureNamespace(t *testing.T) {
 		require.NoError(t, ensureNamespace(context.Background(), r, ns, false))
 		_, ok := injLabel(t, c)
 		require.False(t, ok, "injection label must be removed when injection disabled")
+	})
+}
+
+// TestLoadAddonObjs exercises the full assembly pipeline loadAddonObjs drives:
+// embedded manifest load (no network), namespace override, NetworkPolicies, and
+// the Istio PeerAuthentication attachment. NetworkPolicies does os.Open from
+// CWD, so the test chdirs to the repo root where keda-addon-networkpolicies.yaml
+// lives (the embed in pkg/addon does NOT cover that loose file).
+func TestLoadAddonObjs(t *testing.T) {
+	// repo root is two levels up from pkg/reconciler; that is where
+	// keda-addon-networkpolicies.yaml is COPY'd/served from.
+	t.Chdir("../..")
+
+	const version = v1alpha1.DefaultAddonVersion
+	const ns = "keda-http-addon-system"
+
+	t.Run("loads and assembles with no network, overrides namespace", func(t *testing.T) {
+		objs, err := loadAddonObjs(version, ns, false)
+		require.NoError(t, err)
+		require.NotEmpty(t, objs)
+
+		// Every namespaced object must carry the target namespace; the embedded
+		// manifest ships upstream's default namespace, overrideNamespace rewrites it.
+		for i := range objs {
+			if objs[i].GetNamespace() != "" {
+				require.Equal(t, ns, objs[i].GetNamespace(),
+					"object %s/%s was not re-namespaced", objs[i].GetKind(), objs[i].GetName())
+			}
+		}
+
+		// NetworkPolicies must be appended (proves the os.Open path ran).
+		npCount := 0
+		for i := range objs {
+			if objs[i].GetKind() == "NetworkPolicy" {
+				npCount++
+			}
+		}
+		require.Positive(t, npCount, "expected NetworkPolicies to be appended")
+
+		// CRDs-first ordering from LoadResources must survive the pipeline.
+		crdPrefix := true
+		sawNonCRD := false
+		for i := range objs {
+			isCRD := objs[i].GetKind() == "CustomResourceDefinition"
+			if isCRD && sawNonCRD {
+				crdPrefix = false
+				break
+			}
+			if !isCRD {
+				sawNonCRD = true
+			}
+		}
+		require.True(t, crdPrefix, "all CRDs must precede non-CRD resources")
+	})
+
+	t.Run("no Istio PeerAuthentication when injection is disabled", func(t *testing.T) {
+		objs, err := loadAddonObjs(version, ns, false)
+		require.NoError(t, err)
+		require.False(t, hasPeerAuthentication(objs),
+			"PeerAuthentication must not be attached without Istio injection")
+	})
+
+	t.Run("attaches Istio PeerAuthentication when injection is enabled", func(t *testing.T) {
+		objs, err := loadAddonObjs(version, ns, true)
+		require.NoError(t, err)
+		require.True(t, hasPeerAuthentication(objs),
+			"PeerAuthentication must be attached with Istio injection")
+	})
+
+	t.Run("unknown version errors instead of calling the network", func(t *testing.T) {
+		_, err := loadAddonObjs("9.9.9", ns, false)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "not vendored")
 	})
 }

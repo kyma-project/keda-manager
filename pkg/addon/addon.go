@@ -1,15 +1,14 @@
-// Package addon handles fetching and managing the KEDA HTTP add-on resources.
+// Package addon handles loading and managing the KEDA HTTP add-on resources.
+//
+// The add-on manifests (CRDs + components) are vendored under manifests/ and
+// compiled into the binary via go:embed, so the operator installs the add-on
+// fully offline instead of fetching from GitHub at reconcile time (issue #1010).
+// Bump the vendored version with hack/update-addon-manifests.sh.
 package addon
 
 import (
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/json"
-	"errors"
+	"embed"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 
@@ -17,17 +16,24 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-const (
-	tagsURL    = "https://api.github.com/repos/kedacore/http-add-on/tags"
-	releaseURL = "https://github.com/kedacore/http-add-on/releases/download/v%s/keda-add-ons-http-%s.yaml"
-	crdURL     = "https://github.com/kedacore/http-add-on/releases/download/v%s/keda-add-ons-http-%s-crds.yaml"
-)
+// manifestsFS holds the vendored add-on manifests. The glob intentionally
+// matches only *.yaml so the sibling SHA256SUMS file is not embedded.
+//
+//go:embed manifests/*.yaml
+var manifestsFS embed.FS
 
-// versionRe validates a semver-like version without a leading "v".
-var versionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+`)
+const manifestsDir = "manifests"
 
-// ValidateVersion trims a leading "v"/"V" and returns an error if the result
-// is not a valid semver string.
+// versionRe validates a semver-like version without a leading "v". Anchored at
+// both ends so a trailing path-traversal or suffix (e.g. "0.16.0/../x") is
+// rejected here rather than relying on embed.FS to contain it.
+var versionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// ValidateVersion trims a leading "v"/"V" and returns an error if the result is
+// not a valid MAJOR.MINOR.PATCH string. The anchored regex also rejects
+// path-traversal input before it is used to derive the embedded filename in
+// LoadResources; embed.FS additionally refuses to resolve "..", so this is
+// defense in depth, not the sole guard.
 func ValidateVersion(version string) (string, error) {
 	version = strings.TrimPrefix(strings.TrimPrefix(version, "v"), "V")
 	if !versionRe.MatchString(version) {
@@ -36,95 +42,49 @@ func ValidateVersion(version string) (string, error) {
 	return version, nil
 }
 
-// isTLSError checks if the error is related to TLS certificate verification.
-func isTLSError(err error) bool {
-	var certErr *tls.CertificateVerificationError
-	if errors.As(err, &certErr) {
-		return true
-	}
-	var unknownAuthErr x509.UnknownAuthorityError
-	if errors.As(err, &unknownAuthErr) {
-		return true
-	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return isTLSError(urlErr.Err)
-	}
-	return false
-}
-
-// LatestVersion queries the GitHub tags API and returns the latest tag name
-// with the leading "v" stripped.
-func LatestVersion(client *http.Client) (string, error) {
-	resp, err := client.Get(tagsURL)
-	if err != nil {
-		return "", fmt.Errorf("failed to fetch tags: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("tags API returned HTTP %d", resp.StatusCode)
-	}
-
-	var tags []struct {
-		Name string `json:"name"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&tags); err != nil {
-		return "", fmt.Errorf("failed to decode tags response: %w", err)
-	}
-	if len(tags) == 0 {
-		return "", fmt.Errorf("no tags found for http-add-on")
-	}
-
-	tag := strings.TrimPrefix(tags[0].Name, "v")
-	return tag, nil
-}
-
-// FetchResources downloads the http-add-on CRDs and manifest for the given
-// version and parses them into unstructured objects. The CRDs are prepended so
-// they are applied before the rest of the resources.
-func FetchResources(client *http.Client, version string) ([]unstructured.Unstructured, error) {
+// LoadResources returns the vendored http-add-on CRDs and manifest for the
+// given version, parsed into unstructured objects with the CRDs first so they
+// are applied before the resources that depend on them.
+//
+// The manifests are read from the embedded filesystem — there is no network
+// access. If the requested version is not vendored (e.g. a cluster recorded an
+// older AnnotationAddonInstalledVersion that a later build dropped), it returns
+// an explicit error rather than silently installing/deleting nothing.
+func LoadResources(version string) ([]unstructured.Unstructured, error) {
 	version, err := ValidateVersion(version)
 	if err != nil {
 		return nil, err
 	}
 
-	crdObjs, err := fetchURL(client, fmt.Sprintf(crdURL, version, version), version)
+	crdFile := fmt.Sprintf("%s/keda-add-ons-http-%s-crds.yaml", manifestsDir, version)
+	manifestFile := fmt.Sprintf("%s/keda-add-ons-http-%s.yaml", manifestsDir, version)
+
+	crdObjs, err := loadEmbedded(crdFile, version)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch addon CRDs: %w", err)
+		return nil, fmt.Errorf("failed to load addon CRDs: %w", err)
 	}
 
-	objs, err := fetchURL(client, fmt.Sprintf(releaseURL, version, version), version)
+	objs, err := loadEmbedded(manifestFile, version)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch addon manifest: %w", err)
+		return nil, fmt.Errorf("failed to load addon manifest: %w", err)
 	}
 
+	// CRDs first: the manifest's custom resources depend on them. yaml.LoadData
+	// already floats CRD docs to the front within a single file; keeping the CRD
+	// file ahead of the manifest file preserves that order across both.
 	return append(crdObjs, objs...), nil
 }
 
-// fetchURL downloads a single URL and parses it into unstructured objects.
-func fetchURL(client *http.Client, rawURL, version string) ([]unstructured.Unstructured, error) {
-	resp, err := client.Get(rawURL)
+// loadEmbedded reads one vendored file and parses it into unstructured objects.
+func loadEmbedded(name, version string) ([]unstructured.Unstructured, error) {
+	data, err := manifestsFS.ReadFile(name)
 	if err != nil {
-		if isTLSError(err) {
-			return nil, fmt.Errorf("TLS certificate verification failed for %s: %w (ensure CA certificates are available in the container image)", rawURL, err)
-		}
-		return nil, fmt.Errorf("failed to download %s: %w", rawURL, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download of %s returned HTTP %d for version %s", rawURL, resp.StatusCode, version)
+		return nil, fmt.Errorf("addon manifests for version %s are not vendored (%s): %w (run hack/update-addon-manifests.sh)", version, name, err)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	objs, err := yaml.LoadData(strings.NewReader(string(data)))
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response from %s: %w", rawURL, err)
-	}
-
-	objs, err := yaml.LoadData(strings.NewReader(string(body)))
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse response from %s: %w", rawURL, err)
+		return nil, fmt.Errorf("failed to parse %s: %w", name, err)
 	}
 
 	return objs, nil

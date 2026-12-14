@@ -328,8 +328,8 @@ func patchSubjectsNamespace(obj *unstructured.Unstructured, namespace string) {
 	}
 }
 
-func fetchAddonObjs(r *fsm, version, namespace string, istioInjection bool) ([]unstructured.Unstructured, error) {
-	objs, err := addon.FetchResources(r.HTTPClient, version)
+func loadAddonObjs(version, namespace string, istioInjection bool) ([]unstructured.Unstructured, error) {
+	objs, err := addon.LoadResources(version)
 	if err != nil {
 		return nil, err
 	}
@@ -497,10 +497,10 @@ func sFnApplyAddon(ctx context.Context, r *fsm, s *systemState) (stateFn, *ctrl.
 		}
 	}
 
-	r.log.Infof("fetching HTTP add-on resources for version %s", version)
-	objs, err := fetchAddonObjs(r, version, targetNS, cfg.IstioInjection)
+	r.log.Infof("loading embedded HTTP add-on resources for version %s", version)
+	objs, err := loadAddonObjs(version, targetNS, cfg.IstioInjection)
 	if err != nil {
-		r.log.With("err", err).Error("failed to fetch addon resources")
+		r.log.With("err", err).Error("failed to load addon resources")
 		v1alpha1.SetAddonCondition(&s.instance, metav1.ConditionFalse, v1alpha1.ConditionReasonAddonInstallErr, err.Error())
 		// Manifest fetch hits GitHub; a transient network/5xx failure must retry.
 		return stopWithRequeueAfter(addonRetryRequeue)
@@ -560,11 +560,11 @@ func sFnDeleteAddon(ctx context.Context, r *fsm, s *systemState) (stateFn, *ctrl
 			v1alpha1.SetAddonCondition(&s.instance, metav1.ConditionFalse, v1alpha1.ConditionReasonAddonDisabled, "HTTP add-on is disabled")
 			return stopWithNoRequeue()
 		}
-		r.log.Infof("re-fetching manifest for version %s to delete from namespace %s", lastVersion, lastNS)
+		r.log.Infof("re-loading embedded manifest for version %s to delete from namespace %s", lastVersion, lastNS)
 		var err error
-		objs, err = fetchAddonObjs(r, lastVersion, lastNS, false)
+		objs, err = loadAddonObjs(lastVersion, lastNS, false)
 		if err != nil {
-			r.log.With("err", err).Error("failed to re-fetch addon manifest for deletion")
+			r.log.With("err", err).Error("failed to re-load addon manifest for deletion")
 			v1alpha1.SetAddonCondition(&s.instance, metav1.ConditionFalse, v1alpha1.ConditionReasonAddonDeleted, err.Error())
 			return stopWithNoRequeue()
 		}
@@ -603,13 +603,13 @@ func sFnDeleteAddon(ctx context.Context, r *fsm, s *systemState) (stateFn, *ctrl
 
 // cleanupOldAddon removes the add-on resources recorded at a previous version
 // and/or namespace during a migration or upgrade. It returns an error if the
-// old manifest cannot be fetched or any resource fails to delete, so the caller
+// old manifest cannot be loaded or any resource fails to delete, so the caller
 // can surface it on the CR and requeue instead of silently installing the new
 // copy while the old resources linger.
 func cleanupOldAddon(ctx context.Context, r *fsm, version, namespace string) error {
-	objs, err := fetchAddonObjs(r, version, namespace, false)
+	objs, err := loadAddonObjs(version, namespace, false)
 	if err != nil {
-		return fmt.Errorf("fetch old addon manifest for cleanup (v%s, ns %s): %w", version, namespace, err)
+		return fmt.Errorf("load old addon manifest for cleanup (v%s, ns %s): %w", version, namespace, err)
 	}
 	var cleanupErr error
 	if err := deleteObjects(ctx, r, objs); err != nil {

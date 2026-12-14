@@ -18,7 +18,6 @@ package controllers
 
 import (
 	"context"
-	"net/http"
 	"os"
 	"time"
 
@@ -174,13 +173,12 @@ func (r *kedaReconciler) retriggerAllKedaCRs(ctx context.Context, e event.Delete
 	}
 }
 
-func NewKedaReconciler(c client.Client, r events.EventRecorder, log *zap.SugaredLogger, o []unstructured.Unstructured, httpClient *http.Client) KedaReconciler {
+func NewKedaReconciler(c client.Client, r events.EventRecorder, log *zap.SugaredLogger, o []unstructured.Unstructured) KedaReconciler {
 	return &kedaReconciler{
 		log: log,
 		Cfg: reconciler.Cfg{
-			Finalizer:  v1alpha1.Finalizer,
-			Objs:       o,
-			HTTPClient: httpClient,
+			Finalizer: v1alpha1.Finalizer,
+			Objs:      o,
 		},
 		K8s: reconciler.K8s{
 			APIServerIP:   os.Getenv("KUBERNETES_PORT_443_TCP_ADDR"),
