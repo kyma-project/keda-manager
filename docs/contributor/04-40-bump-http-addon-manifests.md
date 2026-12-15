@@ -12,7 +12,7 @@ The `pkg/addon/manifests` directory holds three files per bundled version:
 - `keda-add-ons-http-{VERSION}.yaml`: the add-on component manifest.
 - `SHA256SUMS`: the SHA-256 digests of the two files above, with a header that records the upstream source URLs. This file is intentionally not named `*.yaml`, so the `go:embed` glob never compiles it in as a manifest.
 
-The `go:embed` glob in `pkg/addon/addon.go` matches every `*.yaml` file in that directory. The CI gate (see [Verification](#verification)) rejects any `*.yaml` file that is not listed in `SHA256SUMS`, so you cannot ship an embedded manifest without a recorded digest.
+The `go:embed` glob in `pkg/addon/addon.go` matches every `*.yaml` file in that directory. The CI gate rejects any `*.yaml` file that is not listed in `SHA256SUMS`, so you cannot ship an embedded manifest without a recorded digest.
 
 ## Procedure
 
