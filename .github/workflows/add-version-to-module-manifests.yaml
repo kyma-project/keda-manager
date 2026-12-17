@@ -34,7 +34,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release download ${{ github.event.inputs.keda_tag}} -R "${KEDA_REPO_URL}" --pattern '*.yaml'
+          # MODULE_VERSION comes from the keda_tag workflow_dispatch input (job-level env, see top
+          # of file). Reference it as a quoted shell var instead of interpolating the expression
+          # directly into the script, so shell metacharacters in the input cannot execute as
+          # commands (CWE-94/CWE-78) in a job holding GH_BOT_TOKEN/GITHUB_TOKEN.
+          gh release download "${MODULE_VERSION}" -R "${KEDA_REPO_URL}" --pattern '*.yaml'
 
       - name: Render module-config
         env:
@@ -57,8 +61,8 @@ jobs:
           git fetch upstream
           git checkout -B "keda-${MODULE_VERSION}" upstream/main
 
-          mkdir -p modules/keda/${MODULE_VERSION}
-          cp ../module-config.yaml modules/keda/${MODULE_VERSION}/module-config.yaml
+          mkdir -p "modules/keda/${MODULE_VERSION}"
+          cp ../module-config.yaml "modules/keda/${MODULE_VERSION}/module-config.yaml"
 
           git add .
           git commit -m "add keda ${MODULE_VERSION}"
@@ -69,7 +73,7 @@ jobs:
         run: |
           prs=$(gh pr list -R "https://${GH_TOOLS_REPO_URL}/kyma/module-manifests" -A "${BOT_USERNAME}" --state open --json headRefName)
 
-          if  echo $prs | jq -e ".[] | select(.headRefName==\"keda-${MODULE_VERSION}\")"; then
+          if  echo "$prs" | jq -e ".[] | select(.headRefName==\"keda-${MODULE_VERSION}\")"; then
               echo "opened PR already exists, no need to create new one, PR will be updated by push from previous step"
               exit 0
           fi
