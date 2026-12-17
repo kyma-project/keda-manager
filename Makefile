@@ -1,6 +1,6 @@
 # incoming variables
 
-KEDA_VERSION ?= 2.21.0
+KEDA_VERSION ?= 2.21.2
 
 MODULE_VERSION ?= main
 
@@ -46,8 +46,8 @@ keda-manifest: ## Upgrade keda.yaml based on the KEDA_VERSION env and chart from
 	helm template keda kedacore/keda --version $(KEDA_VERSION) --namespace kyma-system --values hack/keda_values.yaml  > keda.yaml
 
 .PHONY: update-addon-manifests
-update-addon-manifests: ## Vendor the KEDA HTTP add-on manifests + SHA256SUMS for ADDON_VERSION into pkg/addon/manifests (they are go:embed'd into the binary). Usage: make update-addon-manifests ADDON_VERSION=0.16.0
-	@test -n "$(ADDON_VERSION)" || { echo "ERROR: set ADDON_VERSION, e.g. make update-addon-manifests ADDON_VERSION=0.16.0" >&2; exit 1; }
+update-addon-manifests: ## Vendor the KEDA HTTP add-on manifests + SHA256SUMS for ADDON_VERSION into pkg/addon/manifests (they are go:embed'd into the binary). Usage: make update-addon-manifests ADDON_VERSION=0.16.1
+	@test -n "$(ADDON_VERSION)" || { echo "ERROR: set ADDON_VERSION, e.g. make update-addon-manifests ADDON_VERSION=0.16.1" >&2; exit 1; }
 	hack/update-addon-manifests.sh $(ADDON_VERSION)
 
 .PHONY: verify-addon-manifests
