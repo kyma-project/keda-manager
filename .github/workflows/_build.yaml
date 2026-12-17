@@ -18,12 +18,16 @@ jobs:
       - if: ${{ !startsWith(github.event_name, 'pull_request') }}
         name: Get the latest tag
         id: get_tag
+        env:
+          # Pass expression values through env vars and quote them in the shell so a
+          # branch name containing $(...) or backticks cannot be executed (CWE-78).
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          EXTRA_TAG: ${{ inputs.tag }}
         run: |
           {
             echo 'TAGS<<EOF'
-            echo "${{ github.sha }}"
-            echo "${{ github.ref_name}}"
-            echo "${{ inputs.tag }}"
+            printf '%s\n' "$SHA" "$REF_NAME" "$EXTRA_TAG"
             echo EOF
           } >> "$GITHUB_OUTPUT"
 
