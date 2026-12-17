@@ -6,6 +6,11 @@ MODE="${2:-local}"
 TIMEOUT=420
 SLEEP_INTERVAL=5
 
+# ADDON_NAMESPACE is the dedicated, non-configurable namespace the HTTP add-on
+# is hardcoded to (api/v1alpha1/keda_types.go DefaultAddonNamespace, #1014).
+# The interceptor Service and Pods live here, not in kyma-system.
+ADDON_NAMESPACE="keda-http-addon-system"
+
 setup_local() {
     HOST="http-echo.demo-app.svc.cluster.local"
 
@@ -54,7 +59,7 @@ setup_btp() {
 
 send_request_local() {
     echo "Sending request via interceptor-proxy to trigger scale-up..."
-    kubectl port-forward -n kyma-system svc/keda-add-ons-http-interceptor-proxy 8888:8080 &
+    kubectl port-forward -n "${ADDON_NAMESPACE}" svc/keda-add-ons-http-interceptor-proxy 8888:8080 &
     PF_PID=$!
     sleep 2
 
@@ -66,7 +71,7 @@ send_request_local() {
     if [ "${HTTP_STATUS}" != "200" ]; then
         echo "Expected HTTP 200, got ${HTTP_STATUS}"
         echo "Checking interceptor logs..."
-        kubectl logs -n kyma-system -l app.kubernetes.io/instance=interceptor --tail=20
+        kubectl logs -n "${ADDON_NAMESPACE}" -l app.kubernetes.io/instance=interceptor --tail=20
         exit 1
     fi
 }
@@ -91,11 +96,11 @@ send_request_btp() {
 # incompatibility with STRICT mTLS.
 dump_btp_diagnostics() {
     echo "=== interceptor app log (last 40) ==="
-    kubectl logs -n kyma-system -l app.kubernetes.io/instance=interceptor -c interceptor --tail=40 2>/dev/null || true
+    kubectl logs -n "${ADDON_NAMESPACE}" -l app.kubernetes.io/instance=interceptor -c interceptor --tail=40 2>/dev/null || true
     echo "=== interceptor istio-proxy access log (last 40) ==="
-    kubectl logs -n kyma-system -l app.kubernetes.io/instance=interceptor -c istio-proxy --tail=40 2>/dev/null || true
+    kubectl logs -n "${ADDON_NAMESPACE}" -l app.kubernetes.io/instance=interceptor -c istio-proxy --tail=40 2>/dev/null || true
     echo "=== interceptor Deployment KEDA_HTTP_DIRECT_POD_ROUTING env ==="
-    kubectl get deployment keda-add-ons-http-interceptor -n kyma-system \
+    kubectl get deployment keda-add-ons-http-interceptor -n "${ADDON_NAMESPACE}" \
         -o jsonpath='{range .spec.template.spec.containers[?(@.name=="interceptor")].env[?(@.name=="KEDA_HTTP_DIRECT_POD_ROUTING")]}{.name}={.value}{"\n"}{end}' 2>/dev/null || true
     echo "=== EnvoyFilter (retry/vhost) in demo-app ==="
     kubectl get envoyfilter -n demo-app -o yaml 2>/dev/null || true

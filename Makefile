@@ -45,6 +45,15 @@ keda-manifest: ## Upgrade keda.yaml based on the KEDA_VERSION env and chart from
 	helm repo update
 	helm template keda kedacore/keda --version $(KEDA_VERSION) --namespace kyma-system --values hack/keda_values.yaml  > keda.yaml
 
+.PHONY: update-addon-manifests
+update-addon-manifests: ## Vendor the KEDA HTTP add-on manifests + SHA256SUMS for ADDON_VERSION into pkg/addon/manifests (they are go:embed'd into the binary). Usage: make update-addon-manifests ADDON_VERSION=0.16.0
+	@test -n "$(ADDON_VERSION)" || { echo "ERROR: set ADDON_VERSION, e.g. make update-addon-manifests ADDON_VERSION=0.16.0" >&2; exit 1; }
+	hack/update-addon-manifests.sh $(ADDON_VERSION)
+
+.PHONY: verify-addon-manifests
+verify-addon-manifests: ## Fail if the vendored HTTP add-on manifests do not match the committed SHA256SUMS (no network).
+	hack/verify-addon-manifests.sh
+
 .PHONY: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
 	$(CONTROLLER_GEN) rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases

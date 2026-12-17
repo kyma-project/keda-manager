@@ -1,9 +1,6 @@
 package addon
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -36,172 +33,71 @@ func TestValidateVersion(t *testing.T) {
 	}
 }
 
-func TestLatestVersion(t *testing.T) {
-	t.Run("returns first tag stripped of v prefix", func(t *testing.T) {
-		tags := []struct {
-			Name string `json:"name"`
-		}{
-			{Name: "v0.13.0"},
-			{Name: "v0.12.2"},
-		}
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(tags)
-		}))
-		defer srv.Close()
+func TestLoadResources(t *testing.T) {
+	// bundledVersion must stay in sync with the files vendored under manifests/
+	// and with api/v1alpha1.DefaultAddonVersion.
+	const bundledVersion = "0.16.0"
 
-		// Override tagsURL via a test server - we need to use fetchURL-style approach
-		// Since tagsURL is a const, we test via httptest by patching the client
-		origURL := tagsURL
-		// We can't override const, so we test LatestVersion indirectly
-		// by using a custom transport that redirects
-		client := srv.Client()
-		transport := &urlRewriteTransport{
-			base:    client.Transport,
-			fromURL: origURL,
-			toURL:   srv.URL,
-		}
-		client.Transport = transport
-
-		version, err := LatestVersion(client)
+	t.Run("loads vendored manifests with no network", func(t *testing.T) {
+		objs, err := LoadResources(bundledVersion)
 		require.NoError(t, err)
-		require.Equal(t, "0.13.0", version)
+		// Upstream 0.16.0: the -crds.yaml file (2 CRDs) plus the main manifest
+		// (23 docs, 2 of which are the same CRDs again) = 25 objects total.
+		require.Len(t, objs, 25)
 	})
 
-	t.Run("error on empty tags", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode([]struct{}{})
-		}))
-		defer srv.Close()
-
-		client := srv.Client()
-		client.Transport = &urlRewriteTransport{
-			base:    client.Transport,
-			fromURL: tagsURL,
-			toURL:   srv.URL,
+	t.Run("accepts a leading v", func(t *testing.T) {
+		withV, err := LoadResources("v" + bundledVersion)
+		require.NoError(t, err)
+		plain, err := LoadResources(bundledVersion)
+		require.NoError(t, err)
+		require.Len(t, withV, len(plain))
+		// Same objects, not merely the same count: compare kind/name/namespace
+		// in order so a bug that returned a different same-length set is caught.
+		for i := range plain {
+			require.Equal(t, plain[i].GroupVersionKind(), withV[i].GroupVersionKind(), "object %d GVK", i)
+			require.Equal(t, plain[i].GetName(), withV[i].GetName(), "object %d name", i)
+			require.Equal(t, plain[i].GetNamespace(), withV[i].GetNamespace(), "object %d namespace", i)
 		}
-
-		_, err := LatestVersion(client)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "no tags found")
 	})
 
-	t.Run("error on non-200 status", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-		}))
-		defer srv.Close()
+	t.Run("CRDs come first so dependent resources apply after them", func(t *testing.T) {
+		objs, err := LoadResources(bundledVersion)
+		require.NoError(t, err)
 
-		client := srv.Client()
-		client.Transport = &urlRewriteTransport{
-			base:    client.Transport,
-			fromURL: tagsURL,
-			toURL:   srv.URL,
-		}
-
-		_, err := LatestVersion(client)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "HTTP 500")
-	})
-}
-
-func TestFetchResources(t *testing.T) {
-	t.Run("invalid version returns error", func(t *testing.T) {
-		_, err := FetchResources(http.DefaultClient, "bad-version")
-		require.Error(t, err)
-	})
-
-	t.Run("fetches and parses CRDs and manifests", func(t *testing.T) {
-		crdYAML := `apiVersion: apiextensions.k8s.io/v1
-kind: CustomResourceDefinition
-metadata:
-  name: httpscaledobjects.http.keda.sh
-`
-		manifestYAML := `apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: keda-add-ons-http-operator
-  namespace: keda
-`
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			case contains(r.URL.Path, "crds"):
-				_, _ = w.Write([]byte(crdYAML))
-			default:
-				_, _ = w.Write([]byte(manifestYAML))
+		// The invariant is ordering, not the exact CRD count: all CRDs must sit
+		// at the front, before any non-CRD object. Upstream 0.16.0 happens to
+		// ship the two add-on CRDs in BOTH the -crds.yaml file and the main
+		// manifest, so the prefix is 4 CRDs today (2 + 2 duplicates). The
+		// duplication is pre-existing (the old runtime fetch produced it too)
+		// and harmless — SSA apply of the same CRD under the same field owner is
+		// idempotent. Assert >= 2 so a future upstream that deduplicates does not
+		// fail this test spuriously; the strict "no CRD after the prefix" loop
+		// below is the real ordering guarantee.
+		crdCount := 0
+		for _, o := range objs {
+			if o.GetKind() != "CustomResourceDefinition" {
+				break
 			}
-		}))
-		defer srv.Close()
-
-		client := srv.Client()
-		client.Transport = &prefixRewriteTransport{
-			base:  client.Transport,
-			toURL: srv.URL,
+			crdCount++
 		}
+		require.GreaterOrEqual(t, crdCount, 2, "both add-on CRDs must precede the component resources")
 
-		objs, err := FetchResources(client, "0.13.0")
-		require.NoError(t, err)
-		require.Len(t, objs, 2)
-		// CRDs should come first
-		require.Equal(t, "CustomResourceDefinition", objs[0].GetKind())
-		require.Equal(t, "Deployment", objs[1].GetKind())
+		// And no CRD may appear after the prefix (nothing interleaved).
+		for _, o := range objs[crdCount:] {
+			require.NotEqual(t, "CustomResourceDefinition", o.GetKind(),
+				"no CRD may appear after the leading CRD block")
+		}
 	})
 
-	t.Run("error on CRD fetch failure", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-		defer srv.Close()
-
-		client := srv.Client()
-		client.Transport = &prefixRewriteTransport{base: client.Transport, toURL: srv.URL}
-
-		_, err := FetchResources(client, "0.13.0")
+	t.Run("unknown version errors instead of silently returning nothing", func(t *testing.T) {
+		_, err := LoadResources("9.9.9")
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "failed to fetch addon CRDs")
+		require.Contains(t, err.Error(), "not vendored")
 	})
-}
 
-// urlRewriteTransport redirects requests from one URL to another for testing.
-type urlRewriteTransport struct {
-	base    http.RoundTripper
-	fromURL string
-	toURL   string
-}
-
-func (t *urlRewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.String() == t.fromURL {
-		req = req.Clone(req.Context())
-		req.URL.Scheme = "http"
-		req.URL.Host = t.toURL[len("http://"):]
-		req.URL.Path = "/"
-	}
-	return t.base.RoundTrip(req)
-}
-
-// prefixRewriteTransport redirects all requests to a test server.
-type prefixRewriteTransport struct {
-	base  http.RoundTripper
-	toURL string
-}
-
-func (t *prefixRewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	req.URL.Scheme = "http"
-	req.URL.Host = t.toURL[len("http://"):]
-	return t.base.RoundTrip(req)
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && searchString(s, substr)
-}
-
-func searchString(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
+	t.Run("invalid version errors", func(t *testing.T) {
+		_, err := LoadResources("not-a-version")
+		require.Error(t, err)
+	})
 }
