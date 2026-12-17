@@ -298,6 +298,26 @@ func (v *EnvVars) zero() []corev1.EnvVar {
 	}
 }
 
+// protected returns the reserved env vars whose value defines the KEDA
+// operator's identity and watch scope. Their safe default must always win over
+// a user-supplied spec.env entry: these components run in the privileged
+// kyma-system namespace, so letting a Keda CR editor override them (for example
+// WATCH_NAMESPACE or OPERATOR_NAME) would let an end-user with the
+// kyma-keda-edit role re-scope or disrupt the shared operator (CWE-20/CWE-668,
+// issue #1038).
+//
+// Reserved vars NOT listed here (KEDA_HTTP_DEFAULT_TIMEOUT,
+// KEDA_HTTP_MIN_TLS_VERSION) stay user-overridable: they are documented tuning
+// knobs (docs/user/01-20-configuration.md) with no cross-tenant impact.
+func (v *EnvVars) protected() []corev1.EnvVar {
+	return []corev1.EnvVar{
+		watchNamespace,
+		podName,
+		podNamespace,
+		operatorName,
+	}
+}
+
 func contains(envs []corev1.EnvVar, e corev1.EnvVar) bool {
 	for _, env := range envs {
 		if env.Name == e.Name {
@@ -307,19 +327,46 @@ func contains(envs []corev1.EnvVar, e corev1.EnvVar) bool {
 	return false
 }
 
+// Sanitize normalizes the env list before it is applied to the KEDA
+// deployments. It (1) drops any user-supplied entry whose name is a protected
+// reserved var so the safe default always wins, and collapses duplicate names
+// to their first occurrence, then (2) appends the reserved defaults that are
+// still missing. Non-protected reserved vars and all other user entries are
+// preserved, so documented overrides keep working. Every name appears exactly
+// once in the result.
 func (v *EnvVars) Sanitize() {
 	if v == nil {
-		result := v.zero()
-		*v = result
+		return
 	}
 
+	// (1) Keep the first occurrence of each non-protected name. Protected names
+	// are dropped entirely so their safe default (re-added in step 2) wins;
+	// duplicate names collapse to the first entry so the result never carries a
+	// name twice (a Deployment env list must have unique names).
+	protected := v.protected()
+	kept := make(EnvVars, 0, len(*v))
+	for _, env := range *v {
+		if contains(protected, env) {
+			continue
+		}
+		if contains(kept, env) {
+			continue
+		}
+		kept = append(kept, env)
+	}
+
+	// (2) Append the reserved defaults that are not already present. Protected
+	// ones were just stripped, so their default is re-added here; non-protected
+	// defaults are only added when the user did not already supply them, which
+	// preserves documented user overrides.
 	var required []corev1.EnvVar
 	for _, env := range v.zero() {
-		if !contains(*v, env) {
+		if !contains(kept, env) {
 			required = append(required, env)
 		}
 	}
-	*v = append(*v, required...)
+
+	*v = append(kept, required...)
 }
 
 //+kubebuilder:object:root=true
