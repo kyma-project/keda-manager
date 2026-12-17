@@ -42,7 +42,7 @@ jobs:
       - name: compute github commit sha
         id: vars
         run: echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
-      - uses: kyma-project/terraform-module/.github/actions/create-sap-btp-kyma@8d899a8a267d005c7b9ee04d736456f9bf217f7f # 1.0.0
+      - uses: kyma-project/terraform-module/.github/actions/create-sap-btp-kyma@4e57d71121109d10c10c1c201f55e833365d7b2a # 1.1.1
         id: create-btp-resources
         with:
           btp_subaccount_name: keda-test-${{ steps.vars.outputs.sha_short }}-${{ github.run_attempt }}
@@ -80,7 +80,7 @@ jobs:
       - name: compute github commit sha
         id: vars
         run: echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
-      - uses: kyma-project/terraform-module/.github/actions/create-sap-btp-kyma@8d899a8a267d005c7b9ee04d736456f9bf217f7f # 1.0.0
+      - uses: kyma-project/terraform-module/.github/actions/create-sap-btp-kyma@4e57d71121109d10c10c1c201f55e833365d7b2a # 1.1.1
         id: create-btp-resources
         with:
           btp_subaccount_name: keda-test-${{ steps.vars.outputs.sha_short }}-${{ github.run_attempt }}
