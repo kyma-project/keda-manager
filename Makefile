@@ -1,6 +1,6 @@
 # incoming variables
 
-KEDA_VERSION ?= 2.21.0
+KEDA_VERSION ?= 2.21.2
 
 MODULE_VERSION ?= main
 
