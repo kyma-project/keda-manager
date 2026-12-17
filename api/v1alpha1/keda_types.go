@@ -106,7 +106,7 @@ const (
 	// any namespace (confused-deputy / privilege escalation, issue #1014). The
 	// annotation was removed and the namespace hardcoded here.
 	DefaultAddonNamespace = "keda-http-addon-system"
-	DefaultAddonVersion   = "0.16.0"
+	DefaultAddonVersion   = "0.16.1"
 )
 
 // +kubebuilder:validation:Enum=debug;info;error

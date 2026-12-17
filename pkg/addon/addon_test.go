@@ -36,7 +36,7 @@ func TestValidateVersion(t *testing.T) {
 func TestLoadResources(t *testing.T) {
 	// bundledVersion must stay in sync with the files vendored under manifests/
 	// and with api/v1alpha1.DefaultAddonVersion.
-	const bundledVersion = "0.16.0"
+	const bundledVersion = "0.16.1"
 
 	t.Run("loads vendored manifests with no network", func(t *testing.T) {
 		objs, err := LoadResources(bundledVersion)
