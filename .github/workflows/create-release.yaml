@@ -59,6 +59,11 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.ref_name }} # Checkout to latest branch changes
       - name: Create tag
+        env:
+          RELEASE_NAME: ${{ github.event.inputs.name }}
         run: |
-          git tag ${{ github.event.inputs.name }}
-          git push origin ${{ github.event.inputs.name }}
+          # RELEASE_NAME comes from a workflow_dispatch input. Pass it through an env var
+          # and quote every use so shell metacharacters cannot execute as commands
+          # (CWE-94/CWE-78).
+          git tag "${RELEASE_NAME}"
+          git push origin "${RELEASE_NAME}"
